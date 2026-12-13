@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import { 
   Search, 
@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api, isListingStale, resolveKnownLocationCoordinates } from '../services/api';
 import { getDeviceCoordinates } from '../services/native';
+import { calculateRoadDistancesIndependently, RoadRouteResult } from '../services/routing';
 import { SearchResultItem, Medicine, Reservation } from '../types/database';
 import { THERAPEUTIC_CATEGORIES, getMedicinesForDiseaseOrCategory } from '../data/medicineCatalogData';
 import { StatusBadge } from '../components/StatusBadge';
@@ -44,7 +45,11 @@ export const SearchResultsPage: React.FC = () => {
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
-  const [results, setResults] = useState<SearchResultItem[]>([]);
+  const [rawResults, setRawResults] = useState<SearchResultItem[]>([]);
+  const [routeDistances, setRouteDistances] = useState<Record<string, RoadRouteResult>>({});
+  const [isCalculatingDistances, setIsCalculatingDistances] = useState<boolean>(false);
+  const routeCalcSeqRef = useRef<number>(0);
+  const lastWatchedCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [inStockOnly, setInStockOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<'stock' | 'price' | 'distance'>('stock');
@@ -78,6 +83,9 @@ export const SearchResultsPage: React.FC = () => {
   // Disease medicines resolver (e.g. searching "BP" or choosing "Blood Pressure (BP)")
   const diseaseInfo = getMedicinesForDiseaseOrCategory(selectedCategory || queryParam);
 
+  const getPharmacyRouteKey = (item: SearchResultItem) =>
+    `${item.pharmacy_id}:${item.latitude}:${item.longitude}`;
+
   // Auto-detect customer's live geolocation on mount if not already in URL (never fall back to hardcoded coords)
   useEffect(() => {
     if (!latParam || !lngParam) {
@@ -86,18 +94,80 @@ export const SearchResultsPage: React.FC = () => {
         .then((coords) => {
           setUserLat(coords.lat);
           setUserLng(coords.lng);
+          lastWatchedCoordsRef.current = { lat: coords.lat, lng: coords.lng };
           setLocationError(null);
         })
-        .catch((err) => {
+        .catch((err: any) => {
           console.warn('Live geolocation unavailable:', err);
           setUserLat(undefined);
           setUserLng(undefined);
+          setLocationError(err?.message || 'Location permission denied or unavailable. Enable GPS to view road distances.');
         })
         .finally(() => {
           setIsLocating(false);
         });
     }
   }, []);
+
+  // Watch for live customer location changes so road distances update automatically
+  useEffect(() => {
+    const isLiveTracking = !locParam || locParam.toLowerCase() === 'current location';
+    if (!isLiveTracking || typeof navigator === 'undefined' || !navigator.geolocation) {
+      return;
+    }
+
+    let watchId: number | null = null;
+    let cancelled = false;
+
+    const startWatch = () => {
+      if (cancelled) return;
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const { latitude, longitude, accuracy } = pos.coords;
+          if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || (latitude === 0 && longitude === 0)) return;
+          if (accuracy > 20000) return;
+
+          const prev = lastWatchedCoordsRef.current;
+          const moved =
+            !prev ||
+            Math.abs(latitude - prev.lat) > 0.0003 ||
+            Math.abs(longitude - prev.lng) > 0.0003;
+          if (!moved) return;
+
+          lastWatchedCoordsRef.current = { lat: latitude, lng: longitude };
+          setUserLat(latitude);
+          setUserLng(longitude);
+          setLocationError(null);
+        },
+        () => {
+          // Permission/error handled cleanly by initial getDeviceCoordinates or manual retry
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 0,
+          timeout: 20000,
+        }
+      );
+    };
+
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      navigator.permissions
+        .query({ name: 'geolocation' as PermissionName })
+        .then((perm) => {
+          if (perm.state === 'granted') {
+            startWatch();
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+    };
+  }, [locParam]);
 
   // Sync state with search params changes
   useEffect(() => {
@@ -114,7 +184,7 @@ export const SearchResultsPage: React.FC = () => {
     }
   }, [queryParam, categoryParam, locParam, latParam, lngParam]);
 
-  // Load results whenever search params, filters, or user location change
+  // Load results whenever search params or filters change
   useEffect(() => {
     loadResults();
 
@@ -126,7 +196,7 @@ export const SearchResultsPage: React.FC = () => {
     return () => {
       window.removeEventListener('medistock_stock_updated', handleRealtimeStockUpdate);
     };
-  }, [searchParams, inStockOnly, sortBy, userLat, userLng]);
+  }, [searchParams, inStockOnly]);
 
   const loadResults = async () => {
     setIsLoading(true);
@@ -139,14 +209,77 @@ export const SearchResultsPage: React.FC = () => {
         userLng: userLng,
         inStockOnly: inStockOnly,
         sortBy: sortBy,
+        skipStraightLineDistance: true,
       });
-      setResults(data);
+      setRawResults(data);
     } catch (err) {
       console.error('Error fetching search results:', err);
     } finally {
       setIsLoading(false);
     }
   };
+
+  // Independently calculate driving road distance for each pharmacy using Google Maps Directions / OSM road routing
+  useEffect(() => {
+    const seq = ++routeCalcSeqRef.current;
+    setRouteDistances({});
+
+    if (
+      rawResults.length === 0 ||
+      userLat === undefined ||
+      userLng === undefined ||
+      !Number.isFinite(userLat) ||
+      !Number.isFinite(userLng)
+    ) {
+      setIsCalculatingDistances(false);
+      return;
+    }
+
+    // Build one independent routing target per pharmacy with its exact database coordinates
+    const seenPharmKeys = new Set<string>();
+    const targets: Array<{ key: string; lat: number; lng: number }> = [];
+    for (const item of rawResults) {
+      const key = getPharmacyRouteKey(item);
+      if (!seenPharmKeys.has(key)) {
+        seenPharmKeys.add(key);
+        targets.push({ key, lat: Number(item.latitude), lng: Number(item.longitude) });
+      }
+    }
+
+    setIsCalculatingDistances(true);
+    calculateRoadDistancesIndependently(userLat, userLng, targets)
+      .then((distMap) => {
+        if (seq !== routeCalcSeqRef.current) return;
+        const nextRecord: Record<string, RoadRouteResult> = {};
+        distMap.forEach((val, key) => {
+          nextRecord[key] = val;
+        });
+        setRouteDistances(nextRecord);
+      })
+      .finally(() => {
+        if (seq === routeCalcSeqRef.current) {
+          setIsCalculatingDistances(false);
+        }
+      });
+  }, [rawResults, userLat, userLng]);
+
+  const results = useMemo(() => {
+    const enriched = rawResults.map((item) => {
+      const route = routeDistances[getPharmacyRouteKey(item)];
+      return {
+        ...item,
+        distance_km: route?.status === 'OK' ? route.distanceKm : null,
+      };
+    });
+
+    if (sortBy === 'price') {
+      return [...enriched].sort((a, b) => a.price - b.price);
+    }
+    if (sortBy === 'distance') {
+      return [...enriched].sort((a, b) => (a.distance_km ?? 999999) - (b.distance_km ?? 999999));
+    }
+    return [...enriched].sort((a, b) => b.quantity - a.quantity);
+  }, [rawResults, routeDistances, sortBy]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -613,12 +746,24 @@ export const SearchResultsPage: React.FC = () => {
                       <span className="text-base font-bold text-slate-900">₹{item.price}</span>
                     </td>
                     <td className="p-4 text-xs font-bold text-blue-700 whitespace-nowrap">
-                      {item.distance_km !== null && item.distance_km !== undefined ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Navigation className="w-3 h-3 text-blue-600" />
-                          {item.distance_km} km
-                        </span>
-                      ) : '—'}
+                      {(() => {
+                        if (userLat === undefined || userLng === undefined) {
+                          return <span className="text-slate-400 font-medium">Location unavailable</span>;
+                        }
+                        const route = routeDistances[getPharmacyRouteKey(item)];
+                        if (isCalculatingDistances && !route) {
+                          return <span className="text-slate-400 font-medium">Calculating...</span>;
+                        }
+                        if (route?.status === 'OK' && route.distanceKm !== null) {
+                          return (
+                            <span className="inline-flex items-center gap-1">
+                              <Navigation className="w-3 h-3 text-blue-600" />
+                              {route.distanceKm} km
+                            </span>
+                          );
+                        }
+                        return <span className="text-amber-700 font-medium">Route unavailable</span>;
+                      })()}
                     </td>
                     <td className="p-4 text-xs text-slate-500">
                       {formatLastUpdated(item.last_updated)}
@@ -654,15 +799,48 @@ export const SearchResultsPage: React.FC = () => {
                     <div>
                       <div className="flex flex-wrap items-center gap-2 mb-1">
                         <h3 className="text-lg font-bold text-slate-900">{item.medicine_name}</h3>
-                        {item.distance_km !== null && item.distance_km !== undefined && (
-                          <span 
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs"
-                            title="Turn-by-turn road driving distance"
-                          >
-                            <Navigation className="w-3 h-3 text-blue-600" />
-                            ~ {item.distance_km} km (by road)
-                          </span>
-                        )}
+                        {(() => {
+                          if (userLat === undefined || userLng === undefined) {
+                            return (
+                              <span
+                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200"
+                                title={locationError || 'Enable GPS location access to calculate road distance'}
+                              >
+                                <Navigation className="w-3 h-3 text-slate-400" />
+                                Enable GPS for road distance
+                              </span>
+                            );
+                          }
+                          const route = routeDistances[getPharmacyRouteKey(item)];
+                          if (isCalculatingDistances && !route) {
+                            return (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                                <Loader2 className="w-3 h-3 animate-spin text-blue-600" />
+                                Calculating road distance...
+                              </span>
+                            );
+                          }
+                          if (route?.status === 'OK' && route.distanceKm !== null) {
+                            return (
+                              <span 
+                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs"
+                                title="Turn-by-turn road driving distance"
+                              >
+                                <Navigation className="w-3 h-3 text-blue-600" />
+                                ~ {route.distanceKm} km (by road)
+                              </span>
+                            );
+                          }
+                          return (
+                            <span
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200"
+                              title={route?.error || 'Driving route could not be calculated'}
+                            >
+                              <Navigation className="w-3 h-3 text-amber-600" />
+                              Route unavailable
+                            </span>
+                          );
+                        })()}
                       </div>
                       <p className="text-sm font-semibold text-emerald-800">{item.pharmacy_name}</p>
                       <p className="text-xs text-slate-500 flex items-center gap-1 mt-1">
@@ -696,9 +874,11 @@ export const SearchResultsPage: React.FC = () => {
                       <a
                         href={`https://www.google.com/maps/dir/?api=1${
                           userLat !== undefined && userLng !== undefined ? `&origin=${userLat},${userLng}` : ''
-                        }&destination=${encodeURIComponent(
-                          `${item.pharmacy_name}, ${item.pharmacy_address}, ${item.city}, ${item.pin_code}`
-                        )}&travelmode=driving`}
+                        }&destination=${
+                          item.latitude && item.longitude
+                            ? `${item.latitude},${item.longitude}`
+                            : encodeURIComponent(`${item.pharmacy_name}, ${item.pharmacy_address}, ${item.city}, ${item.pin_code}`)
+                        }&travelmode=driving`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold transition-colors"

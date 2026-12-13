@@ -869,11 +869,13 @@ export const api = {
     let list: Pharmacy[] = [];
 
     const enrichCoords = (p: Pharmacy): Pharmacy => {
-      const isGeneric = !p.latitude || !p.longitude || (Math.abs(p.latitude - 15.4589) < 0.005 && Math.abs(p.longitude - 75.0078) < 0.005);
-      if (isGeneric) {
-        const c = resolveKnownLocationCoordinates(`${p.name} ${p.address} ${p.city}`, p.pin_code);
-        if (c) return { ...p, latitude: c.lat, longitude: c.lng };
+      const lat = Number(p.latitude);
+      const lng = Number(p.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
+        return { ...p, latitude: lat, longitude: lng };
       }
+      const c = resolveKnownLocationCoordinates(`${p.name} ${p.address} ${p.city}`, p.pin_code);
+      if (c) return { ...p, latitude: c.lat, longitude: c.lng };
       return p;
     };
 
@@ -946,11 +948,13 @@ export const api = {
    */
   async getPharmacyById(id: string): Promise<Pharmacy | null> {
     const enrichCoords = (p: Pharmacy): Pharmacy => {
-      const isGeneric = !p.latitude || !p.longitude || (Math.abs(p.latitude - 15.4589) < 0.005 && Math.abs(p.longitude - 75.0078) < 0.005);
-      if (isGeneric) {
-        const c = resolveKnownLocationCoordinates(`${p.name} ${p.address} ${p.city}`, p.pin_code);
-        if (c) return { ...p, latitude: c.lat, longitude: c.lng };
+      const lat = Number(p.latitude);
+      const lng = Number(p.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
+        return { ...p, latitude: lat, longitude: lng };
       }
+      const c = resolveKnownLocationCoordinates(`${p.name} ${p.address} ${p.city}`, p.pin_code);
+      if (c) return { ...p, latitude: c.lat, longitude: c.lng };
       return p;
     };
 
@@ -1766,6 +1770,7 @@ export const api = {
     userLng?: number;
     inStockOnly?: boolean;
     sortBy?: 'stock' | 'price' | 'distance';
+    skipStraightLineDistance?: boolean;
   }): Promise<SearchResultItem[]> {
     const query = params.query?.trim().toLowerCase() || '';
     const loc = params.location?.trim().toLowerCase() || '';
@@ -1873,26 +1878,36 @@ export const api = {
         }
       }
 
-      // Resolve known pharmacy coordinates ONLY when pharmacy lacks specific GPS coordinates
-      const resolvedPharmCoords = resolveKnownLocationCoordinates(
-        `${pharmacy.name} ${pharmacy.address} ${pharmacy.city}`,
-        pharmacy.pin_code
-      );
-      
-      const isGenericDefault = 
-        !pharmacy.latitude || !pharmacy.longitude ||
-        (Math.abs(pharmacy.latitude - 15.4589) < 0.005 && Math.abs(pharmacy.longitude - 75.0078) < 0.005);
-      
-      const pharmLat = (isGenericDefault && resolvedPharmCoords) ? resolvedPharmCoords.lat : pharmacy.latitude;
-      const pharmLng = (isGenericDefault && resolvedPharmCoords) ? resolvedPharmCoords.lng : pharmacy.longitude;
+      // Use actual pharmacy coordinates stored in the database; only resolve if missing/zero
+      const rawPharmLat = Number(pharmacy.latitude);
+      const rawPharmLng = Number(pharmacy.longitude);
+      const hasValidDbCoords =
+        Number.isFinite(rawPharmLat) &&
+        Number.isFinite(rawPharmLng) &&
+        !(rawPharmLat === 0 && rawPharmLng === 0);
+
+      let pharmLat = rawPharmLat;
+      let pharmLng = rawPharmLng;
+      if (!hasValidDbCoords) {
+        const resolvedPharmCoords = resolveKnownLocationCoordinates(
+          `${pharmacy.name} ${pharmacy.address} ${pharmacy.city}`,
+          pharmacy.pin_code
+        );
+        if (resolvedPharmCoords) {
+          pharmLat = resolvedPharmCoords.lat;
+          pharmLng = resolvedPharmCoords.lng;
+        }
+      }
 
       if (
+        !params.skipStraightLineDistance &&
         effUserLat !== undefined &&
         effUserLng !== undefined &&
         Number.isFinite(effUserLat) &&
         Number.isFinite(effUserLng) &&
-        pharmLat &&
-        pharmLng
+        Number.isFinite(pharmLat) &&
+        Number.isFinite(pharmLng) &&
+        !(pharmLat === 0 && pharmLng === 0)
       ) {
         distanceKm = calculateDistanceKm(
           effUserLat,
