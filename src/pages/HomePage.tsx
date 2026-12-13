@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Search, MapPin, Clock, ShieldCheck, PhoneCall, ArrowRight, Loader2, Navigation, BookOpen, Pill, ChevronRight } from 'lucide-react';
-import { getCoordinatesForLocation } from '../services/api';
+import { resolveKnownLocationCoordinates } from '../services/api';
 import { getDeviceCoordinates } from '../services/native';
 import { THERAPEUTIC_CATEGORIES } from '../data/medicineCatalogData';
 
@@ -22,11 +22,16 @@ export const HomePage: React.FC = () => {
     } else if (selectedCategory.trim()) {
       params.append('q', selectedCategory.trim());
     }
-    if (location.trim()) {
-      params.append('loc', location.trim());
-      const coords = getCoordinatesForLocation(location.trim(), location.trim());
-      params.append('lat', coords.lat.toString());
-      params.append('lng', coords.lng.toString());
+    const trimmedLoc = location.trim();
+    if (trimmedLoc) {
+      params.append('loc', trimmedLoc);
+      if (trimmedLoc.toLowerCase() !== 'current location') {
+        const coords = resolveKnownLocationCoordinates(trimmedLoc, trimmedLoc);
+        if (coords) {
+          params.append('lat', coords.lat.toString());
+          params.append('lng', coords.lng.toString());
+        }
+      }
     }
     navigate(`/search?${params.toString()}`);
   };

@@ -107,10 +107,16 @@ export const calculateDistanceKm = (
   return Math.round(roadNetworkKm * 10) / 10;
 };
 
-// Geolocation resolver for accurate pins across Dharwad, Hubballi & Karnataka
-export const getCoordinatesForLocation = (locationOrCity: string, pinCode?: string): { lat: number; lng: number } => {
+// Resolves known city/locality/PIN coordinates, returning null if unknown (never invents a default coordinate)
+export const resolveKnownLocationCoordinates = (
+  locationOrCity: string,
+  pinCode?: string
+): { lat: number; lng: number } | null => {
   const pin = pinCode?.trim();
   const c = (locationOrCity || '').toLowerCase().trim();
+
+  if (!c && !pin) return null;
+  if (c === 'current location') return null;
 
   const pinMap: Record<string, { lat: number; lng: number }> = {
     '580001': { lat: 15.4589, lng: 75.0078 }, // Dharwad City / Station Rd
@@ -151,10 +157,17 @@ export const getCoordinatesForLocation = (locationOrCity: string, pinCode?: stri
   if (c.includes('dharwad')) return { lat: 15.4589, lng: 75.0078 };
   if (c.includes('bengaluru') || c.includes('bangalore')) return { lat: 12.9716, lng: 77.5946 };
   if (c.includes('belagavi') || c.includes('belgaum')) return { lat: 15.8497, lng: 74.4977 };
+  if (c.includes('mangaluru') || c.includes('mangalore')) return { lat: 12.9141, lng: 74.8560 };
+  if (c.includes('mysuru') || c.includes('mysore')) return { lat: 12.2958, lng: 76.6394 };
 
   if (pin && pinMap[pin]) return pinMap[pin];
 
-  return { lat: 15.4520, lng: 75.0110 }; // Default SDMCET Dharwad
+  return null;
+};
+
+// Geolocation resolver for accurate pins across Dharwad, Hubballi & Karnataka
+export const getCoordinatesForLocation = (locationOrCity: string, pinCode?: string): { lat: number; lng: number } => {
+  return resolveKnownLocationCoordinates(locationOrCity, pinCode) || { lat: 15.4520, lng: 75.0110 };
 };
 
 // Check if a listing is stale (older than 24 hours per Design Phase Report)
@@ -856,10 +869,10 @@ export const api = {
     let list: Pharmacy[] = [];
 
     const enrichCoords = (p: Pharmacy): Pharmacy => {
-      const isGeneric = !p.latitude || (Math.abs(p.latitude - 15.4589) < 0.005 && Math.abs(p.longitude - 75.0078) < 0.005);
+      const isGeneric = !p.latitude || !p.longitude || (Math.abs(p.latitude - 15.4589) < 0.005 && Math.abs(p.longitude - 75.0078) < 0.005);
       if (isGeneric) {
-        const c = getCoordinatesForLocation(`${p.name} ${p.address} ${p.city}`, p.pin_code);
-        return { ...p, latitude: c.lat, longitude: c.lng };
+        const c = resolveKnownLocationCoordinates(`${p.name} ${p.address} ${p.city}`, p.pin_code);
+        if (c) return { ...p, latitude: c.lat, longitude: c.lng };
       }
       return p;
     };
@@ -933,10 +946,10 @@ export const api = {
    */
   async getPharmacyById(id: string): Promise<Pharmacy | null> {
     const enrichCoords = (p: Pharmacy): Pharmacy => {
-      const isGeneric = !p.latitude || (Math.abs(p.latitude - 15.4589) < 0.005 && Math.abs(p.longitude - 75.0078) < 0.005);
+      const isGeneric = !p.latitude || !p.longitude || (Math.abs(p.latitude - 15.4589) < 0.005 && Math.abs(p.longitude - 75.0078) < 0.005);
       if (isGeneric) {
-        const c = getCoordinatesForLocation(`${p.name} ${p.address} ${p.city}`, p.pin_code);
-        return { ...p, latitude: c.lat, longitude: c.lng };
+        const c = resolveKnownLocationCoordinates(`${p.name} ${p.address} ${p.city}`, p.pin_code);
+        if (c) return { ...p, latitude: c.lat, longitude: c.lng };
       }
       return p;
     };
@@ -1848,37 +1861,39 @@ export const api = {
       }
 
       let distanceKm: number | null = null;
-      // Determine effective user location for calculating distance (FR-03, FR-05)
+      // Determine effective user location strictly from real GPS coords or a known manually-entered locality (no hardcoded fallback)
       let effUserLat = params.userLat;
       let effUserLng = params.userLng;
 
-      if (!effUserLat || !effUserLng) {
-        if (params.location?.trim()) {
-          const locCoords = getCoordinatesForLocation(params.location, params.location);
+      if ((effUserLat === undefined || effUserLng === undefined) && params.location?.trim()) {
+        const locCoords = resolveKnownLocationCoordinates(params.location, params.location);
+        if (locCoords) {
           effUserLat = locCoords.lat;
           effUserLng = locCoords.lng;
-        } else {
-          // Default reference: SDMCET Dharwad campus (15.4520, 75.0110)
-          effUserLat = 15.4520;
-          effUserLng = 75.0110;
         }
       }
 
-      // Resolve accurate pharmacy coordinates based on its specific locality/address and PIN
-      const resolvedPharmCoords = getCoordinatesForLocation(
-        `${pharmacy.name} ${pharmacy.address} ${pharmacy.city}`, 
+      // Resolve known pharmacy coordinates ONLY when pharmacy lacks specific GPS coordinates
+      const resolvedPharmCoords = resolveKnownLocationCoordinates(
+        `${pharmacy.name} ${pharmacy.address} ${pharmacy.city}`,
         pharmacy.pin_code
       );
       
-      // If pharmacy was saved with the generic Dharwad station default (15.4589, 75.0078), ALWAYS use the resolved locality coordinates!
       const isGenericDefault = 
-        !pharmacy.latitude || 
+        !pharmacy.latitude || !pharmacy.longitude ||
         (Math.abs(pharmacy.latitude - 15.4589) < 0.005 && Math.abs(pharmacy.longitude - 75.0078) < 0.005);
       
-      const pharmLat = isGenericDefault ? resolvedPharmCoords.lat : pharmacy.latitude;
-      const pharmLng = isGenericDefault ? resolvedPharmCoords.lng : pharmacy.longitude;
+      const pharmLat = (isGenericDefault && resolvedPharmCoords) ? resolvedPharmCoords.lat : pharmacy.latitude;
+      const pharmLng = (isGenericDefault && resolvedPharmCoords) ? resolvedPharmCoords.lng : pharmacy.longitude;
 
-      if (effUserLat && effUserLng && pharmLat && pharmLng) {
+      if (
+        effUserLat !== undefined &&
+        effUserLng !== undefined &&
+        Number.isFinite(effUserLat) &&
+        Number.isFinite(effUserLng) &&
+        pharmLat &&
+        pharmLng
+      ) {
         distanceKm = calculateDistanceKm(
           effUserLat,
           effUserLng,

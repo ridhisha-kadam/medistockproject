@@ -1,8 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
 
 // Production Cloud Supabase configuration for multi-device sync
-const PRODUCTION_SUPABASE_URL = 'https://vhwurjcyjbcqyfmnwdaq.supabase.co';
-const PRODUCTION_SUPABASE_KEY = 'sb_publishable_Tk30HnWLAgPUyPt20Mh2xg_HUS13KM7';
+const PRODUCTION_SUPABASE_URL = 'https://tzfsqyrmkujgtuwamtff.supabase.co';
+const PRODUCTION_SUPABASE_KEY = 'sb_publishable_bLNkmD0ry7H9wOqL_2dUgg_xuImghro';
 
 const envUrl = import.meta.env.VITE_SUPABASE_URL;
 const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY;

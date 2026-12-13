@@ -17,7 +17,7 @@ import {
   BookOpen,
   ChevronRight
 } from 'lucide-react';
-import { api, isListingStale, getCoordinatesForLocation } from '../services/api';
+import { api, isListingStale, resolveKnownLocationCoordinates } from '../services/api';
 import { getDeviceCoordinates } from '../services/native';
 import { SearchResultItem, Medicine, Reservation } from '../types/database';
 import { THERAPEUTIC_CATEGORIES, getMedicinesForDiseaseOrCategory } from '../data/medicineCatalogData';
@@ -41,6 +41,8 @@ export const SearchResultsPage: React.FC = () => {
   const [location, setLocation] = useState(locParam);
   const [userLat, setUserLat] = useState<number | undefined>(latParam ? parseFloat(latParam) : undefined);
   const [userLng, setUserLng] = useState<number | undefined>(lngParam ? parseFloat(lngParam) : undefined);
+  const [isLocating, setIsLocating] = useState<boolean>(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
 
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -76,18 +78,23 @@ export const SearchResultsPage: React.FC = () => {
   // Disease medicines resolver (e.g. searching "BP" or choosing "Blood Pressure (BP)")
   const diseaseInfo = getMedicinesForDiseaseOrCategory(selectedCategory || queryParam);
 
-  // Auto-detect customer's live geolocation on mount if not already in URL
+  // Auto-detect customer's live geolocation on mount if not already in URL (never fall back to hardcoded coords)
   useEffect(() => {
     if (!latParam || !lngParam) {
+      setIsLocating(true);
       getDeviceCoordinates()
         .then((coords) => {
           setUserLat(coords.lat);
           setUserLng(coords.lng);
+          setLocationError(null);
         })
         .catch((err) => {
-          console.warn('Geolocation fallback to Dharwad reference:', err);
-          setUserLat(15.4520);
-          setUserLng(75.0110);
+          console.warn('Live geolocation unavailable:', err);
+          setUserLat(undefined);
+          setUserLng(undefined);
+        })
+        .finally(() => {
+          setIsLocating(false);
         });
     }
   }, []);
@@ -97,7 +104,15 @@ export const SearchResultsPage: React.FC = () => {
     setQuery(queryParam);
     setSelectedCategory(categoryParam);
     setLocation(locParam);
-  }, [queryParam, categoryParam, locParam]);
+    if (latParam && lngParam) {
+      const parsedLat = parseFloat(latParam);
+      const parsedLng = parseFloat(lngParam);
+      if (Number.isFinite(parsedLat) && Number.isFinite(parsedLng)) {
+        setUserLat(parsedLat);
+        setUserLng(parsedLng);
+      }
+    }
+  }, [queryParam, categoryParam, locParam, latParam, lngParam]);
 
   // Load results whenever search params, filters, or user location change
   useEffect(() => {
@@ -140,14 +155,27 @@ export const SearchResultsPage: React.FC = () => {
     if (query.trim()) {
       nextParams.append('q', query.trim());
     }
-    if (location.trim()) {
-      nextParams.append('loc', location.trim());
-      const coords = getCoordinatesForLocation(location.trim(), location.trim());
-      setUserLat(coords.lat);
-      setUserLng(coords.lng);
-      nextParams.append('lat', coords.lat.toString());
-      nextParams.append('lng', coords.lng.toString());
-    } else if (userLat && userLng) {
+    const trimmedLoc = location.trim();
+    if (trimmedLoc) {
+      nextParams.append('loc', trimmedLoc);
+      if (trimmedLoc.toLowerCase() === 'current location') {
+        if (userLat !== undefined && userLng !== undefined) {
+          nextParams.append('lat', userLat.toString());
+          nextParams.append('lng', userLng.toString());
+        }
+      } else {
+        const coords = resolveKnownLocationCoordinates(trimmedLoc, trimmedLoc);
+        if (coords) {
+          setUserLat(coords.lat);
+          setUserLng(coords.lng);
+          nextParams.append('lat', coords.lat.toString());
+          nextParams.append('lng', coords.lng.toString());
+        } else {
+          setUserLat(undefined);
+          setUserLng(undefined);
+        }
+      }
+    } else if (userLat !== undefined && userLng !== undefined) {
       nextParams.append('lat', userLat.toString());
       nextParams.append('lng', userLng.toString());
     }
@@ -177,6 +205,8 @@ export const SearchResultsPage: React.FC = () => {
   };
 
   const handleUseLocation = async () => {
+    setIsLocating(true);
+    setLocationError(null);
     try {
       const coords = await getDeviceCoordinates();
       setUserLat(coords.lat);
@@ -187,8 +217,11 @@ export const SearchResultsPage: React.FC = () => {
       nextParams.set('lng', coords.lng.toString());
       nextParams.set('loc', 'Current Location');
       setSearchParams(nextParams);
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Geolocation error:', err);
+      setLocationError(err?.message || 'Could not detect your location. Please enable GPS or enter your area manually.');
+    } finally {
+      setIsLocating(false);
     }
   };
 
@@ -351,15 +384,30 @@ export const SearchResultsPage: React.FC = () => {
           </button>
         </form>
 
-        <div className="mt-2.5 flex items-center gap-2 text-xs">
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <button
             type="button"
             onClick={handleUseLocation}
-            className="flex items-center gap-1 text-emerald-700 hover:text-emerald-800 font-semibold"
+            disabled={isLocating}
+            className="flex items-center gap-1 text-emerald-700 hover:text-emerald-800 font-semibold disabled:opacity-50"
           >
-            <Navigation className="w-3.5 h-3.5" />
-            Use my current location
+            {isLocating ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Detecting current location...
+              </>
+            ) : (
+              <>
+                <Navigation className="w-3.5 h-3.5" />
+                Use my current location
+              </>
+            )}
           </button>
+          {locationError && (
+            <span className="text-rose-600 text-[11px] font-medium">
+              {locationError}
+            </span>
+          )}
         </div>
       </div>
 
@@ -647,7 +695,7 @@ export const SearchResultsPage: React.FC = () => {
                       </button>
                       <a
                         href={`https://www.google.com/maps/dir/?api=1${
-                          userLat && userLng ? `&origin=${userLat},${userLng}` : ''
+                          userLat !== undefined && userLng !== undefined ? `&origin=${userLat},${userLng}` : ''
                         }&destination=${encodeURIComponent(
                           `${item.pharmacy_name}, ${item.pharmacy_address}, ${item.city}, ${item.pin_code}`
                         )}&travelmode=driving`}
@@ -683,7 +731,7 @@ export const SearchResultsPage: React.FC = () => {
           <div className="lg:col-span-5 sticky top-20 h-[550px]">
             <MapWidget
               markers={mapMarkers}
-              userLocation={userLat && userLng ? { lat: userLat, lng: userLng } : null}
+              userLocation={userLat !== undefined && userLng !== undefined ? { lat: userLat, lng: userLng } : null}
               className="h-full w-full rounded-2xl shadow-sm border border-slate-200 overflow-hidden"
             />
           </div>

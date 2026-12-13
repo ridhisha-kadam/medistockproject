@@ -34,7 +34,10 @@ export const PharmacyDetailsPage: React.FC = () => {
   useEffect(() => {
     getDeviceCoordinates()
       .then((coords) => setUserCoords(coords))
-      .catch(() => setUserCoords({ lat: 15.4520, lng: 75.0110 }));
+      .catch((err) => {
+        console.warn('Live geolocation unavailable:', err);
+        setUserCoords(null);
+      });
   }, []);
 
   // Reservation dialog
@@ -254,6 +257,7 @@ export const PharmacyDetailsPage: React.FC = () => {
               longitude: pharmacy.longitude,
               status: 'AVAILABLE',
             }]}
+            userLocation={userCoords}
             center={[pharmacy.latitude, pharmacy.longitude]}
             zoom={15}
             className="h-full w-full"
