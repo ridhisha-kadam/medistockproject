@@ -59,9 +59,24 @@ export default async function handler(req, res) {
   const state = typeof input.state === 'string' ? input.state.trim() : '';
   const pinCode = typeof input.pinCode === 'string' ? input.pinCode.trim() : '';
 
+  const cleanedStreet = address
+    .replace(/\b(shop|plot|flat|door|house|no\.?|#)\s*[a-z0-9\-\/]+,?/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^,+|,+$/g, '');
+
+  const segments = address
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const tailLocality = segments.length > 1 ? segments[segments.length - 1] : '';
+
   const candidates = [
     [address, city, state, pinCode, 'India'].filter(Boolean).join(', '),
+    cleanedStreet ? [cleanedStreet, city, state, pinCode, 'India'].filter(Boolean).join(', ') : '',
+    tailLocality ? [tailLocality, city, state, pinCode, 'India'].filter(Boolean).join(', ') : '',
     [address, city, pinCode, 'India'].filter(Boolean).join(', '),
+    [pinCode, city, state, 'India'].filter(Boolean).join(', '),
     [city, state, pinCode, 'India'].filter(Boolean).join(', '),
   ].filter((q, idx, arr) => Boolean(q) && arr.indexOf(q) === idx);
 

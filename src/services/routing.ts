@@ -89,6 +89,37 @@ function getRouteCacheKey(originLat: number, originLng: number, destLat: number,
   return `${originLat.toFixed(5)},${originLng.toFixed(5)}->${destLat.toFixed(5)},${destLng.toFixed(5)}:DRIVING`;
 }
 
+function buildAddressCandidates(params: {
+  address: string;
+  city: string;
+  state: string;
+  pinCode: string;
+}): string[] {
+  const { address, city, state, pinCode } = params;
+  const cleanedStreet = address
+    .replace(/\b(shop|plot|flat|door|house|no\.?|#)\s*[a-z0-9\-\/]+,?/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^,+|,+$/g, '');
+
+  const segments = address
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const tailLocality = segments.length > 1 ? segments[segments.length - 1] : '';
+
+  const rawCandidates = [
+    [address, city, state, pinCode, 'India'].filter(Boolean).join(', '),
+    cleanedStreet ? [cleanedStreet, city, state, pinCode, 'India'].filter(Boolean).join(', ') : '',
+    tailLocality ? [tailLocality, city, state, pinCode, 'India'].filter(Boolean).join(', ') : '',
+    [address, city, pinCode, 'India'].filter(Boolean).join(', '),
+    [pinCode, city, state, 'India'].filter(Boolean).join(', '),
+    [city, state, pinCode, 'India'].filter(Boolean).join(', '),
+  ];
+
+  return rawCandidates.filter((q, idx, arr) => Boolean(q) && arr.indexOf(q) === idx);
+}
+
 export async function geocodeRegisteredAddress(params: {
   address: string;
   city: string;
@@ -130,12 +161,8 @@ export async function geocodeRegisteredAddress(params: {
     }
   }
 
-  // 2. Direct OpenStreetMap Nominatim geocoding fallback
-  const queries = [
-    [address, city, state, pinCode, 'India'].filter(Boolean).join(', '),
-    [address, city, pinCode, 'India'].filter(Boolean).join(', '),
-    [city, state, pinCode, 'India'].filter(Boolean).join(', '),
-  ].filter((q, idx, arr) => Boolean(q) && arr.indexOf(q) === idx);
+  // 2. Direct OpenStreetMap Nominatim geocoding fallback with progressive street/locality stripping
+  const queries = buildAddressCandidates({ address, city, state, pinCode });
 
   for (const q of queries) {
     const controller = new AbortController();
@@ -434,15 +461,13 @@ export async function calculateRoadDistancesIndependently(
           };
         }
 
-        const destAddress = [
-          target.pharmacy.name,
-          target.pharmacy.address,
-          target.pharmacy.city,
-          target.pharmacy.state,
-          target.pharmacy.pin_code,
-        ]
-          .filter(Boolean)
-          .join(', ');
+        const destAddress = formatPharmacyRegisteredAddress({
+          pharmacyName: target.pharmacy.name,
+          address: target.pharmacy.address,
+          city: target.pharmacy.city,
+          state: target.pharmacy.state,
+          pinCode: target.pharmacy.pin_code,
+        });
 
         const route = await calculateDrivingRoadDistance(
           originLat,
@@ -463,8 +488,38 @@ export async function calculateRoadDistancesIndependently(
 }
 
 /**
+ * Formats a pharmacy's exact registered address cleanly without repeating city/state/PIN.
+ */
+export function formatPharmacyRegisteredAddress(params: {
+  pharmacyName?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  pinCode?: string;
+}): string {
+  const rawAddr = (params.address || '').trim();
+  const city = (params.city || '').trim();
+  const state = (params.state || '').trim();
+  const pinCode = (params.pinCode || '').trim();
+
+  const lower = rawAddr.toLowerCase();
+  const parts: string[] = [];
+  if (rawAddr) parts.push(rawAddr);
+  if (city && !lower.includes(city.toLowerCase())) parts.push(city);
+  if (state && !lower.includes(state.toLowerCase())) parts.push(state);
+  if (pinCode && !rawAddr.includes(pinCode)) parts.push(pinCode);
+
+  if (parts.length === 0 && params.pharmacyName?.trim()) {
+    parts.push(params.pharmacyName.trim());
+  }
+
+  return parts.join(', ');
+}
+
+/**
  * Builds a consistent Google Maps Driving Directions URL using the exact customer GPS origin
- * and the exact pharmacy destination coordinates (or registered address fallback).
+ * and the pharmacy's exact registered address as the destination (so Google Maps shows the
+ * pharmacy's registered address instead of an unnamed pin or random nearby place).
  */
 export function buildGoogleMapsDirectionsUrl(params: {
   originLat?: number;
@@ -480,20 +535,20 @@ export function buildGoogleMapsDirectionsUrl(params: {
   const hasOrigin = isValidCoord(params.originLat, params.originLng);
   const originQuery = hasOrigin ? `&origin=${params.originLat},${params.originLng}` : '';
 
-  const hasDestCoords = isValidCoord(params.destLat, params.destLng);
-  const fullAddress = [
-    params.pharmacyName,
-    params.address,
-    params.city,
-    params.state,
-    params.pinCode,
-  ]
-    .filter(Boolean)
-    .join(', ');
+  const registeredAddress = formatPharmacyRegisteredAddress({
+    pharmacyName: params.pharmacyName,
+    address: params.address,
+    city: params.city,
+    state: params.state,
+    pinCode: params.pinCode,
+  });
 
-  const destinationQuery = hasDestCoords
-    ? `${Number(params.destLat)},${Number(params.destLng)}`
-    : encodeURIComponent(fullAddress);
+  const hasDestCoords = isValidCoord(params.destLat, params.destLng);
+  const destinationQuery = registeredAddress
+    ? encodeURIComponent(registeredAddress)
+    : hasDestCoords
+      ? `${Number(params.destLat)},${Number(params.destLng)}`
+      : '';
 
   return `https://www.google.com/maps/dir/?api=1${originQuery}&destination=${destinationQuery}&travelmode=driving`;
 }

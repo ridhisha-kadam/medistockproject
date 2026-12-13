@@ -317,56 +317,52 @@ export const SearchResultsPage: React.FC = () => {
 
   const handleOpenDirections = async (item: SearchResultItem) => {
     setLocationError(null);
-    let originLat = userLat;
-    let originLng = userLng;
-
-    if (originLat === undefined || originLng === undefined || !Number.isFinite(originLat) || !Number.isFinite(originLng)) {
-      setIsLocating(true);
-      try {
-        const fresh = await getDeviceCoordinates();
-        originLat = fresh.lat;
-        originLng = fresh.lng;
-        setUserLat(fresh.lat);
-        setUserLng(fresh.lng);
-        lastWatchedCoordsRef.current = { lat: fresh.lat, lng: fresh.lng };
-      } catch (err: any) {
-        setIsLocating(false);
-        setLocationError(
-          err?.message || 'Please enable location access in your browser/device settings to get Google Maps directions from your current location.'
-        );
-        return;
-      } finally {
-        setIsLocating(false);
-      }
-    }
-
     const key = getPharmacyRouteKey(item);
-    let destCoords = resolvedPharmacyCoords[key];
-    if (destCoords === undefined) {
-      destCoords = await resolvePharmacyDestinationCoordinates({
-        id: item.pharmacy_id,
-        name: item.pharmacy_name,
+    const destCoords = resolvedPharmacyCoords[key];
+
+    // If customer GPS origin is already known, open Google Maps synchronously (avoids browser popup blockers)
+    if (userLat !== undefined && userLng !== undefined && Number.isFinite(userLat) && Number.isFinite(userLng)) {
+      const mapsUrl = buildGoogleMapsDirectionsUrl({
+        originLat: userLat,
+        originLng: userLng,
+        destLat: destCoords?.lat ?? item.latitude,
+        destLng: destCoords?.lng ?? item.longitude,
+        pharmacyName: item.pharmacy_name,
         address: item.pharmacy_address,
         city: item.city,
         state: item.state,
-        pin_code: item.pin_code,
-        latitude: Number(item.latitude),
-        longitude: Number(item.longitude),
+        pinCode: item.pin_code,
       });
+      window.open(mapsUrl, '_blank', 'noopener,noreferrer');
+      return;
     }
 
-    const mapsUrl = buildGoogleMapsDirectionsUrl({
-      originLat,
-      originLng,
-      destLat: destCoords?.lat ?? null,
-      destLng: destCoords?.lng ?? null,
-      pharmacyName: item.pharmacy_name,
-      address: item.pharmacy_address,
-      city: item.city,
-      state: item.state,
-      pinCode: item.pin_code,
-    });
-    window.open(mapsUrl, '_blank', 'noopener,noreferrer');
+    setIsLocating(true);
+    try {
+      const fresh = await getDeviceCoordinates();
+      setUserLat(fresh.lat);
+      setUserLng(fresh.lng);
+      lastWatchedCoordsRef.current = { lat: fresh.lat, lng: fresh.lng };
+
+      const mapsUrl = buildGoogleMapsDirectionsUrl({
+        originLat: fresh.lat,
+        originLng: fresh.lng,
+        destLat: destCoords?.lat ?? item.latitude,
+        destLng: destCoords?.lng ?? item.longitude,
+        pharmacyName: item.pharmacy_name,
+        address: item.pharmacy_address,
+        city: item.city,
+        state: item.state,
+        pinCode: item.pin_code,
+      });
+      window.open(mapsUrl, '_blank', 'noopener,noreferrer');
+    } catch (err: any) {
+      setLocationError(
+        err?.message || 'Please enable location access in your browser/device settings to get Google Maps directions from your current location.'
+      );
+    } finally {
+      setIsLocating(false);
+    }
   };
 
   const results = useMemo(() => {

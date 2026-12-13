@@ -14,9 +14,9 @@ function isValidCoord(lat, lng) {
 }
 
 async function computeGoogleRoutesV2(apiKey, originLat, originLng, destLat, destLng, destAddress) {
-  const destination = isValidCoord(destLat, destLng)
-    ? { location: { latLng: { latitude: destLat, longitude: destLng } } }
-    : { address: destAddress };
+  const destination = destAddress
+    ? { address: destAddress }
+    : { location: { latLng: { latitude: destLat, longitude: destLng } } };
 
   const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
     method: 'POST',
@@ -61,9 +61,9 @@ async function computeGoogleRoutesV2(apiKey, originLat, originLng, destLat, dest
 }
 
 async function computeGoogleDirectionsLegacy(apiKey, originLat, originLng, destLat, destLng, destAddress) {
-  const destParam = isValidCoord(destLat, destLng)
-    ? `${destLat},${destLng}`
-    : encodeURIComponent(destAddress);
+  const destParam = destAddress
+    ? encodeURIComponent(destAddress)
+    : `${destLat},${destLng}`;
   const url = `https://maps.googleapis.com/maps/api/directions/json?origin=${originLat},${originLng}&destination=${destParam}&mode=driving&key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetch(url);

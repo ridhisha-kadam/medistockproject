@@ -121,46 +121,45 @@ export const PharmacyDetailsPage: React.FC = () => {
   const handleOpenDirections = async () => {
     if (!pharmacy) return;
     setLocationError(null);
-    let currentOrigin = userCoords;
 
-    if (!currentOrigin) {
-      try {
-        const fresh = await getDeviceCoordinates();
-        currentOrigin = { lat: fresh.lat, lng: fresh.lng };
-        setUserCoords(currentOrigin);
-      } catch (err: any) {
-        setLocationError(
-          err?.message || 'Please enable location access in your browser/device settings to open Google Maps directions from your current location.'
-        );
-        return;
-      }
-    }
-
-    const verifiedDest =
-      destCoords ||
-      (await resolvePharmacyDestinationCoordinates({
-        id: pharmacy.id,
-        name: pharmacy.name,
+    if (userCoords) {
+      const mapsUrl = buildGoogleMapsDirectionsUrl({
+        originLat: userCoords.lat,
+        originLng: userCoords.lng,
+        destLat: destCoords?.lat ?? pharmacy.latitude,
+        destLng: destCoords?.lng ?? pharmacy.longitude,
+        pharmacyName: pharmacy.name,
         address: pharmacy.address,
         city: pharmacy.city,
         state: pharmacy.state,
-        pin_code: pharmacy.pin_code,
-        latitude: pharmacy.latitude,
-        longitude: pharmacy.longitude,
-      }));
+        pinCode: pharmacy.pin_code,
+      });
+      window.open(mapsUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
 
-    const mapsUrl = buildGoogleMapsDirectionsUrl({
-      originLat: currentOrigin.lat,
-      originLng: currentOrigin.lng,
-      destLat: verifiedDest?.lat ?? null,
-      destLng: verifiedDest?.lng ?? null,
-      pharmacyName: pharmacy.name,
-      address: pharmacy.address,
-      city: pharmacy.city,
-      state: pharmacy.state,
-      pinCode: pharmacy.pin_code,
-    });
-    window.open(mapsUrl, '_blank', 'noopener,noreferrer');
+    try {
+      const fresh = await getDeviceCoordinates();
+      const currentOrigin = { lat: fresh.lat, lng: fresh.lng };
+      setUserCoords(currentOrigin);
+
+      const mapsUrl = buildGoogleMapsDirectionsUrl({
+        originLat: currentOrigin.lat,
+        originLng: currentOrigin.lng,
+        destLat: destCoords?.lat ?? pharmacy.latitude,
+        destLng: destCoords?.lng ?? pharmacy.longitude,
+        pharmacyName: pharmacy.name,
+        address: pharmacy.address,
+        city: pharmacy.city,
+        state: pharmacy.state,
+        pinCode: pharmacy.pin_code,
+      });
+      window.open(mapsUrl, '_blank', 'noopener,noreferrer');
+    } catch (err: any) {
+      setLocationError(
+        err?.message || 'Please enable location access in your browser/device settings to open Google Maps directions from your current location.'
+      );
+    }
   };
 
   // Reservation dialog
