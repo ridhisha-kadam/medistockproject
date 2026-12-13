@@ -16,6 +16,7 @@ import {
   ReservationStatus
 } from '../types/database';
 import { supabase, isLiveSupabaseConfigured, ADMIN_SETUP_SECRET, broadcastRealtimeEvent } from './supabase';
+import { geocodeRegisteredAddress, isValidCoord } from './routing';
 import { 
   PREDEFINED_MEDICINES, 
   THERAPEUTIC_CATEGORIES, 
@@ -1004,7 +1005,27 @@ export const api = {
     if (!data.pinCode?.trim() || !isValidIndianPinCode(data.pinCode)) throw new Error('Valid 6-digit Indian PIN Code is required.');
     if (!data.contactPerson?.trim()) throw new Error('Contact Person is required.');
 
-    const coords = getCoordinatesForLocation(`${data.name} ${data.address} ${data.city}`, data.pinCode);
+    let resolvedLat = isValidCoord(data.latitude, data.longitude) ? Number(data.latitude) : 0;
+    let resolvedLng = isValidCoord(data.latitude, data.longitude) ? Number(data.longitude) : 0;
+
+    if (!isValidCoord(resolvedLat, resolvedLng)) {
+      const geocoded = await geocodeRegisteredAddress({
+        address: data.address.trim(),
+        city: data.city.trim(),
+        state: data.state.trim(),
+        pinCode: data.pinCode.trim(),
+      });
+      if (geocoded) {
+        resolvedLat = geocoded.lat;
+        resolvedLng = geocoded.lng;
+      } else {
+        const known = resolveKnownLocationCoordinates(`${data.name} ${data.address} ${data.city}`, data.pinCode);
+        if (known) {
+          resolvedLat = known.lat;
+          resolvedLng = known.lng;
+        }
+      }
+    }
 
     const newPharmacy: Pharmacy = {
       id: generateId(),
@@ -1020,8 +1041,8 @@ export const api = {
       pin_code: data.pinCode.trim(),
       contact_person: data.contactPerson.trim(),
       opening_hours: data.openingHours?.trim() || '9:00 AM - 9:00 PM',
-      latitude: data.latitude || coords.lat,
-      longitude: data.longitude || coords.lng,
+      latitude: resolvedLat,
+      longitude: resolvedLng,
       verification_status: 'PENDING_VERIFICATION',
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -1089,14 +1110,29 @@ export const api = {
   async updatePharmacy(id: string, updates: Partial<Pharmacy>): Promise<Pharmacy> {
     const patch: Partial<Pharmacy> = { ...updates, updated_at: new Date().toISOString() };
 
-    // Auto-recalculate coordinates if name, address, city or pin code changed
-    if ((updates.name || updates.address || updates.city || updates.pin_code) && updates.latitude === undefined) {
+    // Auto-recalculate verified coordinates if address, city, state or pin code changed
+    if ((updates.address || updates.city || updates.state || updates.pin_code) && updates.latitude === undefined) {
       const existing = localDB.pharmacies.find(p => p.id === id);
-      const fullLoc = `${updates.name || existing?.name || ''} ${updates.address || existing?.address || ''} ${updates.city || existing?.city || ''}`;
-      const pin = updates.pin_code || existing?.pin_code || '';
-      const coords = getCoordinatesForLocation(fullLoc, pin);
-      patch.latitude = coords.lat;
-      patch.longitude = coords.lng;
+      const nextAddress = updates.address || existing?.address || '';
+      const nextCity = updates.city || existing?.city || '';
+      const nextState = updates.state || existing?.state || '';
+      const nextPin = updates.pin_code || existing?.pin_code || '';
+
+      const geocoded = await geocodeRegisteredAddress({
+        address: nextAddress,
+        city: nextCity,
+        state: nextState,
+        pinCode: nextPin,
+      });
+
+      if (geocoded) {
+        patch.latitude = geocoded.lat;
+        patch.longitude = geocoded.lng;
+      } else {
+        const known = resolveKnownLocationCoordinates(`${updates.name || existing?.name || ''} ${nextAddress} ${nextCity}`, nextPin);
+        patch.latitude = known ? known.lat : 0;
+        patch.longitude = known ? known.lng : 0;
+      }
     }
 
     if (isLiveSupabaseConfigured()) {
@@ -1888,7 +1924,7 @@ export const api = {
 
       let pharmLat = rawPharmLat;
       let pharmLng = rawPharmLng;
-      if (!hasValidDbCoords) {
+      if (!hasValidDbCoords && !params.skipStraightLineDistance) {
         const resolvedPharmCoords = resolveKnownLocationCoordinates(
           `${pharmacy.name} ${pharmacy.address} ${pharmacy.city}`,
           pharmacy.pin_code
@@ -1931,6 +1967,7 @@ export const api = {
         pharmacy_name: pharmacy.name,
         pharmacy_address: pharmacy.address,
         city: pharmacy.city,
+        state: pharmacy.state,
         pin_code: pharmacy.pin_code,
         mobile_number: pharmacy.mobile_number,
         opening_hours: pharmacy.opening_hours,

@@ -200,6 +200,7 @@ export interface SearchResultItem {
   pharmacy_name: string;
   pharmacy_address: string;
   city: string;
+  state?: string;
   pin_code: string;
   mobile_number: string;
   opening_hours: string;

@@ -1,118 +1,287 @@
-// Real road driving distance calculator using Google Maps Directions API (when configured)
-// or OSRM OpenStreetMap Driving Routing API. Never computes or falls back to straight-line distance.
+// Server-backed & browser-safe road routing + geocoding service.
+// Never uses hardcoded coordinates or straight-line Haversine fallbacks for road distance.
 
 export interface RoadRouteResult {
   distanceKm: number | null;
   durationMinutes?: number | null;
   status: 'OK' | 'ROUTE_UNAVAILABLE' | 'INVALID_COORDINATES';
   error?: string;
-  provider?: 'google_directions' | 'osrm_driving';
+  provider?: string;
 }
 
-declare global {
-  interface Window {
-    google?: any;
-  }
+export interface GeocodedLocation {
+  lat: number;
+  lng: number;
+  source: 'database' | 'geocoded';
 }
 
-let googleMapsSdkPromise: Promise<any> | null = null;
+export interface PharmacyLocationInput {
+  id: string;
+  name?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  pin_code?: string;
+  latitude?: number | string | null;
+  longitude?: number | string | null;
+}
 
-function isValidCoord(lat: number, lng: number): boolean {
+const routeCache = new Map<string, RoadRouteResult>();
+const inFlightRoutes = new Map<string, Promise<RoadRouteResult>>();
+
+const geocodeCache = new Map<string, GeocodedLocation | null>();
+const inFlightGeocodes = new Map<string, Promise<GeocodedLocation | null>>();
+
+export function isValidCoord(lat: unknown, lng: unknown): boolean {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
   return (
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    lat >= -90 &&
-    lat <= 90 &&
-    lng >= -180 &&
-    lng <= 180 &&
-    !(lat === 0 && lng === 0)
+    Number.isFinite(nLat) &&
+    Number.isFinite(nLng) &&
+    nLat >= -90 &&
+    nLat <= 90 &&
+    nLng >= -180 &&
+    nLng <= 180 &&
+    !(nLat === 0 && nLng === 0)
   );
 }
 
-function getGoogleMapsApiKey(): string | null {
-  const key = (import.meta as any)?.env?.VITE_GOOGLE_MAPS_API_KEY;
-  if (typeof key === 'string' && key.trim() && !key.includes('your-') && !key.includes('placeholder')) {
-    return key.trim();
+/**
+ * Legacy SQL schema DEFAULT (15.4589, 75.0078) and legacy fallback (15.4520, 75.0110)
+ * indicate unverified placeholder coordinates unless the registered address actually matches them.
+ */
+export function isLegacyPlaceholderCoord(
+  lat: unknown,
+  lng: unknown,
+  addressContext: string = ''
+): boolean {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!isValidCoord(nLat, nLng)) return true;
+
+  const ctx = addressContext.toLowerCase();
+  const isSqlStationDefault =
+    Math.abs(nLat - 15.4589) < 0.00005 && Math.abs(nLng - 75.0078) < 0.00005;
+  if (isSqlStationDefault) {
+    return !(ctx.includes('station') || ctx.includes('jubilee') || ctx.includes('cbt'));
   }
+
+  const isLegacyCollegeFallback =
+    Math.abs(nLat - 15.4520) < 0.00005 && Math.abs(nLng - 75.0110) < 0.00005;
+  if (isLegacyCollegeFallback) {
+    return !(ctx.includes('sdmcet') || ctx.includes('sdm'));
+  }
+
+  return false;
+}
+
+function getAddressCacheKey(p: PharmacyLocationInput): string {
+  return [
+    p.id || '',
+    (p.address || '').trim().toLowerCase(),
+    (p.city || '').trim().toLowerCase(),
+    (p.state || '').trim().toLowerCase(),
+    (p.pin_code || '').trim().toLowerCase(),
+  ].join('|');
+}
+
+function getRouteCacheKey(originLat: number, originLng: number, destLat: number, destLng: number): string {
+  return `${originLat.toFixed(5)},${originLng.toFixed(5)}->${destLat.toFixed(5)},${destLng.toFixed(5)}:DRIVING`;
+}
+
+export async function geocodeRegisteredAddress(params: {
+  address: string;
+  city: string;
+  state?: string;
+  pinCode?: string;
+}): Promise<{ lat: number; lng: number } | null> {
+  const address = (params.address || '').trim();
+  const city = (params.city || '').trim();
+  const state = (params.state || '').trim();
+  const pinCode = (params.pinCode || '').trim();
+
+  if (!address && !city && !pinCode) return null;
+
+  // 1. Try server-side Vercel /api/geocode endpoint first (uses Google Geocoding API if configured, else Nominatim)
+  if (typeof window !== 'undefined') {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch('/api/geocode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address, city, state, pinCode }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data?.status === 'OK' && isValidCoord(data.lat, data.lng)) {
+          return { lat: Number(data.lat), lng: Number(data.lng) };
+        }
+        if (data?.status === 'NOT_FOUND') {
+          return null;
+        }
+      }
+    } catch {
+      // /api/geocode not served (e.g. plain Vite dev server) -> fall back to browser Nominatim request
+    }
+  }
+
+  // 2. Direct OpenStreetMap Nominatim geocoding fallback
+  const queries = [
+    [address, city, state, pinCode, 'India'].filter(Boolean).join(', '),
+    [address, city, pinCode, 'India'].filter(Boolean).join(', '),
+    [city, state, pinCode, 'India'].filter(Boolean).join(', '),
+  ].filter((q, idx, arr) => Boolean(q) && arr.indexOf(q) === idx);
+
+  for (const q of queries) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(q)}`;
+      const res = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const list = await res.json();
+      if (Array.isArray(list) && list.length > 0) {
+        const lat = Number(list[0].lat);
+        const lng = Number(list[0].lon);
+        if (isValidCoord(lat, lng)) {
+          return { lat, lng };
+        }
+      }
+    } catch {
+      // Try next query candidate
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return null;
 }
 
-async function loadGoogleMapsDirections(apiKey: string): Promise<any> {
-  if (typeof window === 'undefined') {
-    throw new Error('Google Maps JS SDK requires a browser environment');
-  }
-  if (window.google?.maps?.DirectionsService) {
-    return window.google.maps;
-  }
-  if (!googleMapsSdkPromise) {
-    googleMapsSdkPromise = new Promise((resolve, reject) => {
-      const existing = document.querySelector('script[data-medistock-gmaps="true"]') as HTMLScriptElement | null;
-      if (existing) {
-        existing.addEventListener('load', () => resolve(window.google?.maps));
-        existing.addEventListener('error', () => reject(new Error('Failed to load Google Maps SDK')));
-        return;
-      }
+/**
+ * Resolves verified coordinates for a single pharmacy record using its stored Supabase
+ * coordinates when valid & verified, or geocoding its exact registered address otherwise.
+ */
+export async function resolvePharmacyDestinationCoordinates(
+  pharmacy: PharmacyLocationInput
+): Promise<GeocodedLocation | null> {
+  const nLat = Number(pharmacy.latitude);
+  const nLng = Number(pharmacy.longitude);
+  const addrCtx = `${pharmacy.name || ''} ${pharmacy.address || ''} ${pharmacy.city || ''}`;
 
-      const script = document.createElement('script');
-      script.dataset.medistockGmaps = 'true';
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}`;
-      script.async = true;
-      script.defer = true;
-      script.onload = () => {
-        if (window.google?.maps?.DirectionsService) {
-          resolve(window.google.maps);
-        } else {
-          reject(new Error('Google Maps DirectionsService unavailable'));
-        }
-      };
-      script.onerror = () => {
-        googleMapsSdkPromise = null;
-        reject(new Error('Failed to load Google Maps Directions API'));
-      };
-      document.head.appendChild(script);
-    });
+  if (isValidCoord(nLat, nLng) && !isLegacyPlaceholderCoord(nLat, nLng, addrCtx)) {
+    return { lat: nLat, lng: nLng, source: 'database' };
   }
-  return googleMapsSdkPromise;
+
+  const cacheKey = getAddressCacheKey(pharmacy);
+  if (geocodeCache.has(cacheKey)) {
+    return geocodeCache.get(cacheKey) ?? null;
+  }
+
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      const stored = sessionStorage.getItem(`medistock_geo_${cacheKey}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && isValidCoord(parsed.lat, parsed.lng)) {
+          const val: GeocodedLocation = { lat: parsed.lat, lng: parsed.lng, source: 'geocoded' };
+          geocodeCache.set(cacheKey, val);
+          return val;
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  const pending = inFlightGeocodes.get(cacheKey);
+  if (pending) return pending;
+
+  const task = (async (): Promise<GeocodedLocation | null> => {
+    const geocoded = await geocodeRegisteredAddress({
+      address: pharmacy.address || '',
+      city: pharmacy.city || '',
+      state: pharmacy.state || '',
+      pinCode: pharmacy.pin_code || '',
+    });
+
+    if (geocoded) {
+      const resolved: GeocodedLocation = { lat: geocoded.lat, lng: geocoded.lng, source: 'geocoded' };
+      geocodeCache.set(cacheKey, resolved);
+      if (typeof sessionStorage !== 'undefined') {
+        try {
+          sessionStorage.setItem(`medistock_geo_${cacheKey}`, JSON.stringify(resolved));
+        } catch {}
+      }
+      return resolved;
+    }
+
+    // Do not return unverified legacy placeholder coordinates for a different address
+    geocodeCache.set(cacheKey, null);
+    return null;
+  })().finally(() => {
+    inFlightGeocodes.delete(cacheKey);
+  });
+
+  inFlightGeocodes.set(cacheKey, task);
+  return task;
 }
 
-async function fetchGoogleDrivingRoute(
-  apiKey: string,
+async function fetchServerRoadDistance(
   originLat: number,
   originLng: number,
   destLat: number,
-  destLng: number
-): Promise<RoadRouteResult> {
-  const maps = await loadGoogleMapsDirections(apiKey);
-  const service = new maps.DirectionsService();
+  destLng: number,
+  destAddress?: string
+): Promise<RoadRouteResult | null> {
+  if (typeof window === 'undefined') return null;
 
-  return new Promise((resolve) => {
-    service.route(
-      {
-        origin: { lat: originLat, lng: originLng },
-        destination: { lat: destLat, lng: destLng },
-        travelMode: maps.TravelMode.DRIVING,
-      },
-      (response: any, status: string) => {
-        if (status === 'OK' && response?.routes?.[0]?.legs?.[0]?.distance?.value != null) {
-          const meters = Number(response.routes[0].legs[0].distance.value);
-          const durationSec = Number(response.routes[0].legs[0].duration?.value ?? 0);
-          resolve({
-            distanceKm: Math.round((meters / 1000) * 10) / 10,
-            durationMinutes: durationSec > 0 ? Math.max(1, Math.round(durationSec / 60)) : null,
-            status: 'OK',
-            provider: 'google_directions',
-          });
-        } else {
-          resolve({
-            distanceKm: null,
-            status: 'ROUTE_UNAVAILABLE',
-            error: `Driving route unavailable (${status || 'UNKNOWN'})`,
-            provider: 'google_directions',
-          });
-        }
-      }
-    );
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const res = await fetch('/api/road-distance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        originLat,
+        originLng,
+        destLat,
+        destLng,
+        destAddress: destAddress || '',
+      }),
+      signal: controller.signal,
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return null;
+    }
+
+    const data = await res.json();
+    if (data && typeof data.status === 'string') {
+      return {
+        distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : null,
+        durationMinutes: typeof data.durationMinutes === 'number' ? data.durationMinutes : null,
+        status: data.status,
+        error: data.error,
+        provider: data.provider || 'server_api',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchOsrmDrivingRoute(
@@ -136,7 +305,7 @@ async function fetchOsrmDrivingRoute(
       return {
         distanceKm: null,
         status: 'ROUTE_UNAVAILABLE',
-        error: 'Unable to calculate road route right now',
+        error: 'Distance unavailable',
         provider: 'osrm_driving',
       };
     }
@@ -156,14 +325,14 @@ async function fetchOsrmDrivingRoute(
     return {
       distanceKm: null,
       status: 'ROUTE_UNAVAILABLE',
-      error: 'No driving route found between your location and this pharmacy',
+      error: 'Distance unavailable',
       provider: 'osrm_driving',
     };
   } catch {
     return {
       distanceKm: null,
       status: 'ROUTE_UNAVAILABLE',
-      error: 'Road routing service unavailable',
+      error: 'Distance unavailable',
       provider: 'osrm_driving',
     };
   } finally {
@@ -172,24 +341,25 @@ async function fetchOsrmDrivingRoute(
 }
 
 /**
- * Calculates actual driving distance by road from (originLat, originLng)
- * to (destLat, destLng). Never falls back to straight-line distance.
+ * Calculates actual road driving distance from (originLat, originLng) to (destLat, destLng).
+ * Uses backend /api/road-distance (Google Maps Routes API when configured) with OSRM driving fallback.
+ * Strictly never returns straight-line distance.
  */
 export async function calculateDrivingRoadDistance(
   originLat: number,
   originLng: number,
   destLat: number,
-  destLng: number
+  destLng: number,
+  destAddress?: string
 ): Promise<RoadRouteResult> {
   if (!isValidCoord(originLat, originLng) || !isValidCoord(destLat, destLng)) {
     return {
       distanceKm: null,
       status: 'INVALID_COORDINATES',
-      error: 'Valid coordinates unavailable for road distance',
+      error: 'Distance unavailable',
     };
   }
 
-  // Origin and destination are effectively the exact same spot
   if (Math.abs(originLat - destLat) < 1e-6 && Math.abs(originLng - destLng) < 1e-6) {
     return {
       distanceKm: 0,
@@ -198,33 +368,52 @@ export async function calculateDrivingRoadDistance(
     };
   }
 
-  const gmapsKey = getGoogleMapsApiKey();
-  if (gmapsKey) {
-    try {
-      const result = await fetchGoogleDrivingRoute(gmapsKey, originLat, originLng, destLat, destLng);
-      if (result.status === 'OK') {
-        return result;
-      }
-      // If Google Maps returned ZERO_RESULTS / NOT_FOUND, do not fabricate a route
-      return result;
-    } catch {
-      // Only fall back to OSRM driving road routing if Google Maps JS SDK failed to load
-    }
+  const cacheKey = getRouteCacheKey(originLat, originLng, destLat, destLng);
+  const cached = routeCache.get(cacheKey);
+  if (cached && cached.status === 'OK') {
+    return cached;
   }
 
-  return fetchOsrmDrivingRoute(originLat, originLng, destLat, destLng);
+  const existingFlight = inFlightRoutes.get(cacheKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const promise = (async (): Promise<RoadRouteResult> => {
+    const serverResult = await fetchServerRoadDistance(originLat, originLng, destLat, destLng, destAddress);
+    if (serverResult) {
+      if (serverResult.status === 'OK') {
+        routeCache.set(cacheKey, serverResult);
+      }
+      return serverResult;
+    }
+
+    const osrmResult = await fetchOsrmDrivingRoute(originLat, originLng, destLat, destLng);
+    if (osrmResult.status === 'OK') {
+      routeCache.set(cacheKey, osrmResult);
+    }
+    return osrmResult;
+  })().finally(() => {
+    inFlightRoutes.delete(cacheKey);
+  });
+
+  inFlightRoutes.set(cacheKey, promise);
+  return promise;
 }
 
 /**
- * Independently calculates road distance for each target entry using its own coordinates.
- * Never shares or reuses one pharmacy's distance for another pharmacy.
+ * Resolves destination coordinates and calculates driving road distance independently
+ * for every pharmacy target. Never reuses or copies one pharmacy's distance to another.
  */
 export async function calculateRoadDistancesIndependently(
   originLat: number,
   originLng: number,
-  targets: Array<{ key: string; lat: number; lng: number }>
-): Promise<Map<string, RoadRouteResult>> {
-  const results = new Map<string, RoadRouteResult>();
+  targets: Array<{
+    key: string;
+    pharmacy: PharmacyLocationInput;
+  }>
+): Promise<Map<string, { route: RoadRouteResult; resolvedCoords: GeocodedLocation | null }>> {
+  const results = new Map<string, { route: RoadRouteResult; resolvedCoords: GeocodedLocation | null }>();
   if (targets.length === 0) return results;
 
   const CONCURRENCY = 4;
@@ -232,14 +421,79 @@ export async function calculateRoadDistancesIndependently(
     const batch = targets.slice(i, i + CONCURRENCY);
     const settled = await Promise.all(
       batch.map(async (target) => {
-        const res = await calculateDrivingRoadDistance(originLat, originLng, target.lat, target.lng);
-        return { key: target.key, res };
+        const resolvedCoords = await resolvePharmacyDestinationCoordinates(target.pharmacy);
+        if (!resolvedCoords) {
+          return {
+            key: target.key,
+            resolvedCoords: null,
+            route: {
+              distanceKm: null,
+              status: 'INVALID_COORDINATES' as const,
+              error: 'Distance unavailable',
+            },
+          };
+        }
+
+        const destAddress = [
+          target.pharmacy.name,
+          target.pharmacy.address,
+          target.pharmacy.city,
+          target.pharmacy.state,
+          target.pharmacy.pin_code,
+        ]
+          .filter(Boolean)
+          .join(', ');
+
+        const route = await calculateDrivingRoadDistance(
+          originLat,
+          originLng,
+          resolvedCoords.lat,
+          resolvedCoords.lng,
+          destAddress
+        );
+        return { key: target.key, resolvedCoords, route };
       })
     );
     for (const item of settled) {
-      results.set(item.key, item.res);
+      results.set(item.key, { route: item.route, resolvedCoords: item.resolvedCoords });
     }
   }
 
   return results;
+}
+
+/**
+ * Builds a consistent Google Maps Driving Directions URL using the exact customer GPS origin
+ * and the exact pharmacy destination coordinates (or registered address fallback).
+ */
+export function buildGoogleMapsDirectionsUrl(params: {
+  originLat?: number;
+  originLng?: number;
+  destLat?: number | null;
+  destLng?: number | null;
+  pharmacyName?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  pinCode?: string;
+}): string {
+  const hasOrigin = isValidCoord(params.originLat, params.originLng);
+  const originQuery = hasOrigin ? `&origin=${params.originLat},${params.originLng}` : '';
+
+  const hasDestCoords = isValidCoord(params.destLat, params.destLng);
+  const fullAddress = [
+    params.pharmacyName,
+    params.address,
+    params.city,
+    params.state,
+    params.pinCode,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const destinationQuery = hasDestCoords
+    ? `${Number(params.destLat)},${Number(params.destLng)}`
+    : encodeURIComponent(fullAddress);
+
+  return `https://www.google.com/maps/dir/?api=1${originQuery}&destination=${destinationQuery}&travelmode=driving`;
 }

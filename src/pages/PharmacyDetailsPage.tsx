@@ -11,7 +11,14 @@ import {
   Check, 
   AlertTriangle 
 } from 'lucide-react';
-import { api, isListingStale, calculateDistanceKm } from '../services/api';
+import { api, isListingStale } from '../services/api';
+import {
+  calculateDrivingRoadDistance,
+  resolvePharmacyDestinationCoordinates,
+  buildGoogleMapsDirectionsUrl,
+  RoadRouteResult,
+  GeocodedLocation,
+} from '../services/routing';
 import { Pharmacy, InventoryItem } from '../types/database';
 import { StatusBadge } from '../components/StatusBadge';
 import { MapWidget } from '../components/MapWidget';
@@ -30,15 +37,131 @@ export const PharmacyDetailsPage: React.FC = () => {
   const [isCallModalOpen, setIsCallModalOpen] = useState<boolean>(false);
   const [isEditPharmModalOpen, setIsEditPharmModalOpen] = useState<boolean>(false);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [destCoords, setDestCoords] = useState<GeocodedLocation | null>(null);
+  const [roadRoute, setRoadRoute] = useState<RoadRouteResult | null>(null);
+  const [isCalculatingDistance, setIsCalculatingDistance] = useState<boolean>(false);
 
   useEffect(() => {
     getDeviceCoordinates()
-      .then((coords) => setUserCoords(coords))
-      .catch((err) => {
+      .then((coords) => {
+        setUserCoords(coords);
+        setLocationError(null);
+      })
+      .catch((err: any) => {
         console.warn('Live geolocation unavailable:', err);
         setUserCoords(null);
+        setLocationError(err?.message || 'Enable location access to calculate driving distance and directions.');
       });
   }, []);
+
+  useEffect(() => {
+    if (!pharmacy) {
+      setDestCoords(null);
+      setRoadRoute(null);
+      return;
+    }
+
+    let cancelled = false;
+    setIsCalculatingDistance(true);
+
+    (async () => {
+      const resolvedDest = await resolvePharmacyDestinationCoordinates({
+        id: pharmacy.id,
+        name: pharmacy.name,
+        address: pharmacy.address,
+        city: pharmacy.city,
+        state: pharmacy.state,
+        pin_code: pharmacy.pin_code,
+        latitude: pharmacy.latitude,
+        longitude: pharmacy.longitude,
+      });
+
+      if (cancelled) return;
+      setDestCoords(resolvedDest);
+
+      if (!userCoords || !resolvedDest) {
+        setRoadRoute(
+          resolvedDest
+            ? null
+            : { distanceKm: null, status: 'INVALID_COORDINATES', error: 'Distance unavailable' }
+        );
+        setIsCalculatingDistance(false);
+        return;
+      }
+
+      const fullAddress = [
+        pharmacy.name,
+        pharmacy.address,
+        pharmacy.city,
+        pharmacy.state,
+        pharmacy.pin_code,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      const route = await calculateDrivingRoadDistance(
+        userCoords.lat,
+        userCoords.lng,
+        resolvedDest.lat,
+        resolvedDest.lng,
+        fullAddress
+      );
+      if (!cancelled) {
+        setRoadRoute(route);
+        setIsCalculatingDistance(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pharmacy, userCoords]);
+
+  const handleOpenDirections = async () => {
+    if (!pharmacy) return;
+    setLocationError(null);
+    let currentOrigin = userCoords;
+
+    if (!currentOrigin) {
+      try {
+        const fresh = await getDeviceCoordinates();
+        currentOrigin = { lat: fresh.lat, lng: fresh.lng };
+        setUserCoords(currentOrigin);
+      } catch (err: any) {
+        setLocationError(
+          err?.message || 'Please enable location access in your browser/device settings to open Google Maps directions from your current location.'
+        );
+        return;
+      }
+    }
+
+    const verifiedDest =
+      destCoords ||
+      (await resolvePharmacyDestinationCoordinates({
+        id: pharmacy.id,
+        name: pharmacy.name,
+        address: pharmacy.address,
+        city: pharmacy.city,
+        state: pharmacy.state,
+        pin_code: pharmacy.pin_code,
+        latitude: pharmacy.latitude,
+        longitude: pharmacy.longitude,
+      }));
+
+    const mapsUrl = buildGoogleMapsDirectionsUrl({
+      originLat: currentOrigin.lat,
+      originLng: currentOrigin.lng,
+      destLat: verifiedDest?.lat ?? null,
+      destLng: verifiedDest?.lng ?? null,
+      pharmacyName: pharmacy.name,
+      address: pharmacy.address,
+      city: pharmacy.city,
+      state: pharmacy.state,
+      pinCode: pharmacy.pin_code,
+    });
+    window.open(mapsUrl, '_blank', 'noopener,noreferrer');
+  };
 
   // Reservation dialog
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);
@@ -185,14 +308,33 @@ export const PharmacyDetailsPage: React.FC = () => {
               Licence No: {pharmacy.licence_number}
             </p>
 
-            {userCoords && (
+            {userCoords ? (
               <div className="mb-4">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs">
-                  <Navigation className="w-3.5 h-3.5 text-blue-600" />
-                  ~ {calculateDistanceKm(userCoords.lat, userCoords.lng, pharmacy.latitude, pharmacy.longitude)} km (road route from your location)
+                {isCalculatingDistance ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                    Calculating distance...
+                  </span>
+                ) : roadRoute?.status === 'OK' && roadRoute.distanceKm !== null ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs">
+                    <Navigation className="w-3.5 h-3.5 text-blue-600" />
+                    ~ {roadRoute.distanceKm} km (road route from your location)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200">
+                    <Navigation className="w-3.5 h-3.5 text-amber-600" />
+                    Distance unavailable
+                  </span>
+                )}
+              </div>
+            ) : locationError ? (
+              <div className="mb-4">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                  {locationError}
                 </span>
               </div>
-            )}
+            ) : null}
 
             <div className="space-y-2 text-xs text-slate-600 mb-6">
               <div className="flex items-center gap-2">
@@ -219,19 +361,14 @@ export const PharmacyDetailsPage: React.FC = () => {
               <Phone className="w-3.5 h-3.5" />
               Call pharmacy
             </button>
-            <a
-              href={`https://www.google.com/maps/dir/?api=1${
-                userCoords ? `&origin=${userCoords.lat},${userCoords.lng}` : ''
-              }&destination=${encodeURIComponent(
-                `${pharmacy.name}, ${pharmacy.address}, ${pharmacy.city}, ${pharmacy.state} ${pharmacy.pin_code}`
-              )}&travelmode=driving`}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={handleOpenDirections}
               className="flex items-center gap-1.5 px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-semibold transition-colors"
             >
               <CornerDownRight className="w-3.5 h-3.5 text-emerald-600" />
               Directions
-            </a>
+            </button>
 
             {(user && (user.id === pharmacy.owner_user_id || user.role === 'ADMIN')) && (
               <button
@@ -249,16 +386,24 @@ export const PharmacyDetailsPage: React.FC = () => {
         {/* Map Widget Pin */}
         <div className="lg:col-span-5 h-56 rounded-xl overflow-hidden border border-slate-200">
           <MapWidget
-            markers={[{
-              id: pharmacy.id,
-              name: pharmacy.name,
-              address: pharmacy.address,
-              latitude: pharmacy.latitude,
-              longitude: pharmacy.longitude,
-              status: 'AVAILABLE',
-            }]}
+            markers={
+              (destCoords || (pharmacy.latitude && pharmacy.longitude))
+                ? [{
+                    id: pharmacy.id,
+                    name: pharmacy.name,
+                    address: pharmacy.address,
+                    latitude: destCoords?.lat ?? pharmacy.latitude,
+                    longitude: destCoords?.lng ?? pharmacy.longitude,
+                    status: 'AVAILABLE',
+                  }]
+                : []
+            }
             userLocation={userCoords}
-            center={[pharmacy.latitude, pharmacy.longitude]}
+            center={
+              destCoords
+                ? [destCoords.lat, destCoords.lng]
+                : (pharmacy.latitude && pharmacy.longitude ? [pharmacy.latitude, pharmacy.longitude] : undefined)
+            }
             zoom={15}
             className="h-full w-full"
           />
