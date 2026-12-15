@@ -2,11 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
-import { Reservation, Bill, Alert } from '../types/database';
+import { Reservation, Bill, Alert, MedicineReturn } from '../types/database';
 import { StatusBadge } from '../components/StatusBadge';
 import { InvoiceModal } from '../components/InvoiceModal';
 import { EditCustomerProfileModal } from '../components/EditCustomerProfileModal';
 import { ReservationDetailsModal } from '../components/ReservationDetailsModal';
+import { Modal } from '../components/Modal';
+import { MedicineImage } from '../components/MedicineImage';
 import { 
   ShoppingBag, 
   Clock, 
@@ -25,7 +27,9 @@ import {
   Store,
   Phone,
   Bell,
-  Check
+  Check,
+  RotateCcw,
+  ShieldAlert
 } from 'lucide-react';
 
 export const CustomerReservationsPage: React.FC = () => {
@@ -33,6 +37,7 @@ export const CustomerReservationsPage: React.FC = () => {
   const navigate = useNavigate();
 
   const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [medicineReturns, setMedicineReturns] = useState<MedicineReturn[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [activeTab, setActiveTab] = useState<'reservations' | 'notifications' | 'bills'>('reservations');
@@ -41,6 +46,14 @@ export const CustomerReservationsPage: React.FC = () => {
   const [selectedResForDetails, setSelectedResForDetails] = useState<Reservation | null>(null);
   const [isEditProfileOpen, setIsEditProfileOpen] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
+
+  // Return Medicine Modal State (8-hour sealed return policy)
+  const [selectedResForReturn, setSelectedResForReturn] = useState<Reservation | null>(null);
+  const [returnPolicyAccepted, setReturnPolicyAccepted] = useState<boolean>(false);
+  const [returnReason, setReturnReason] = useState<string>('');
+  const [isSubmittingReturn, setIsSubmittingReturn] = useState<boolean>(false);
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const [returnSuccessMsg, setReturnSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) {
@@ -56,10 +69,12 @@ export const CustomerReservationsPage: React.FC = () => {
 
     const handleUpdate = () => loadReservations();
     window.addEventListener('medistock_alert_updated', handleUpdate);
+    window.addEventListener('medistock_return_updated', handleUpdate);
 
     return () => {
       clearInterval(timerInterval);
       window.removeEventListener('medistock_alert_updated', handleUpdate);
+      window.removeEventListener('medistock_return_updated', handleUpdate);
     };
   }, [user]);
 
@@ -70,18 +85,76 @@ export const CustomerReservationsPage: React.FC = () => {
       // First ensure expired reservations are processed and stock restored
       await api.checkAndExpireReservations();
 
-      const [userBills, userRes, userAlerts] = await Promise.all([
+      const [userBills, userRes, userAlerts, userRets] = await Promise.all([
         api.getUserBills(user.id),
         api.getUserReservations(user.id),
-        api.getUserAlerts(user.id)
+        api.getUserAlerts(user.id),
+        api.getUserReturns(user.id)
       ]);
       setBills(userBills);
       setReservations(userRes);
       setAlerts(userAlerts);
+      setMedicineReturns(userRets);
     } catch (e) {
       console.warn('Could not load reservations:', e);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleMarkAllAlertsRead = async () => {
+    if (!user) return;
+    try {
+      await api.markAllUserAlertsAsRead(user.id);
+      setAlerts(prev => prev.map(a => ({ ...a, read_status: true })));
+    } catch (e) {
+      console.warn('Failed marking alerts read:', e);
+    }
+  };
+
+  const handleMarkAlertRead = async (alertId: string) => {
+    try {
+      await api.markAlertAsRead(alertId);
+      setAlerts(prev => prev.map(a => (a.id === alertId ? { ...a, read_status: true } : a)));
+    } catch (e) {
+      console.warn('Failed marking alert read:', e);
+    }
+  };
+
+  const handleOpenReturnModal = (res: Reservation) => {
+    setSelectedResForReturn(res);
+    setReturnPolicyAccepted(false);
+    setReturnReason('');
+    setReturnError(null);
+  };
+
+  const handleConfirmReturnSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedResForReturn || !user) return;
+    setReturnError(null);
+
+    if (!returnPolicyAccepted) {
+      setReturnError('You must confirm the strict unopened & sealed medicine return policy before submitting.');
+      return;
+    }
+
+    setIsSubmittingReturn(true);
+    try {
+      await api.requestMedicineReturn({
+        reservationId: selectedResForReturn.id,
+        userId: user.id,
+        reason: returnReason.trim() || undefined,
+        policyAccepted: returnPolicyAccepted,
+      });
+      setReturnSuccessMsg(
+        `Return request submitted for ${selectedResForReturn.medicine?.display_name || 'medicine'}. Please bring all ${selectedResForReturn.quantity} completely unopened and sealed strips to ${selectedResForReturn.pharmacy?.name || 'the pharmacy'} for physical inspection.`
+      );
+      setSelectedResForReturn(null);
+      await loadReservations();
+    } catch (err: any) {
+      setReturnError(err.message || 'Could not submit return request.');
+    } finally {
+      setIsSubmittingReturn(false);
     }
   };
 
@@ -288,6 +361,13 @@ export const CustomerReservationsPage: React.FC = () => {
       {/* TAB CONTENT: MY RESERVATIONS */}
       {activeTab === 'reservations' && (
         <>
+          {returnSuccessMsg && (
+            <div className="mb-4 p-4 bg-emerald-50 border border-emerald-300 rounded-2xl text-xs text-emerald-900 font-semibold flex items-start gap-2.5 shadow-sm">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="flex-1">{returnSuccessMsg}</div>
+              <button type="button" onClick={() => setReturnSuccessMsg(null)} className="text-emerald-700 hover:text-emerald-950 font-bold">Dismiss</button>
+            </div>
+          )}
           {reservations.length === 0 ? (
             <div className="bg-white rounded-2xl p-12 text-center border border-slate-200 shadow-sm max-w-xl mx-auto my-8">
               <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto mb-4">
@@ -308,7 +388,21 @@ export const CustomerReservationsPage: React.FC = () => {
             <div className="space-y-4">
               {reservations.map((res) => {
                 const remaining = getRemainingTime(res);
-                const isActive = res.status === 'PENDING' || res.status === 'RESERVED' || res.status === 'ACCEPTED' || res.status === 'READY_FOR_COLLECTION';
+                const isActive = res.status === 'PENDING' || res.status === 'ACCEPTED' || res.status === 'READY_FOR_COLLECTION';
+                const variantLabel = typeof res.variant_details === 'string'
+                  ? res.variant_details
+                  : (res.variant_details && typeof res.variant_details === 'object'
+                      ? `${(res.variant_details as any).strength || ''} ${(res.variant_details as any).dosage_form || ''}`.trim()
+                      : '');
+
+                // 8-hour post e-pickup return eligibility calculation
+                const pickupIso = res.collected_at || res.updated_at || res.created_at;
+                const returnDeadlineMs = new Date(pickupIso).getTime() + 8 * 60 * 60 * 1000;
+                const returnMsLeft = returnDeadlineMs - currentTime;
+                const isWithinReturnWindow = res.status === 'COMPLETED' && returnMsLeft > 0;
+                const existingReturn = medicineReturns.find(rt => rt.reservation_id === res.id);
+                const returnHrs = Math.floor(Math.max(0, returnMsLeft) / (1000 * 60 * 60));
+                const returnMins = Math.floor((Math.max(0, returnMsLeft) % (1000 * 60 * 60)) / (1000 * 60));
 
                 return (
                   <div
@@ -322,16 +416,27 @@ export const CustomerReservationsPage: React.FC = () => {
                     }`}
                   >
                     <div className="flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-slate-900 text-base">
-                          {res.medicine?.display_name || 'Prescription Medicine'}
-                        </span>
-                        {res.variant_details && (
-                          <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                            {res.variant_details.strength} • {res.variant_details.dosage_form}
+                      <div className="flex items-start gap-3">
+                        <MedicineImage
+                          medicineId={res.medicine_id}
+                          medicineImageUrl={res.medicine?.image_url}
+                          medicineName={res.medicine?.display_name || res.medicine_name}
+                          genericName={res.medicine?.generic_name}
+                          strengthForm={res.medicine?.strength_form || res.medicine_strength}
+                          category={res.medicine?.category || res.medicine_category}
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900 text-base">
+                            {res.medicine?.display_name || res.medicine_name || 'Prescription Medicine'}
                           </span>
-                        )}
-                        <StatusBadge type="reservation" status={res.status} />
+                          {variantLabel && (
+                            <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              {variantLabel}
+                            </span>
+                          )}
+                          <StatusBadge type="reservation" status={res.status} />
+                        </div>
                       </div>
 
                       {/* Pharmacy Details Card */}
@@ -411,9 +516,42 @@ export const CustomerReservationsPage: React.FC = () => {
                       )}
 
                       {res.status === 'COMPLETED' && (
-                        <div className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>Collected on {new Date(res.collected_at || res.created_at).toLocaleDateString()}</span>
+                        <div className="mt-2 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-emerald-700">
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>
+                              Collected on {new Date(pickupIso).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
+                            </span>
+                            {!existingReturn && isWithinReturnWindow && (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
+                                Return eligible: {returnHrs}h {returnMins}m left (8h policy)
+                              </span>
+                            )}
+                            {!existingReturn && !isWithinReturnWindow && (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
+                                Return period expired
+                              </span>
+                            )}
+                          </div>
+
+                          {existingReturn && (
+                            <div className={`p-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                              existingReturn.status === 'APPROVED'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                : existingReturn.status === 'REJECTED'
+                                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                                : 'bg-amber-50 border-amber-200 text-amber-900'
+                            }`}>
+                              <div className="font-semibold flex items-center gap-1.5">
+                                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {existingReturn.status === 'REQUESTED' && 'Return Requested — Pending physical sealed-strip inspection at pharmacy'}
+                                  {existingReturn.status === 'APPROVED' && `Return Approved — Sealed strips verified (Refund: ₹${existingReturn.total_refund_amount})`}
+                                  {existingReturn.status === 'REJECTED' && `Return Rejected — ${existingReturn.rejection_reason || 'Opened or damaged strip detected'}`}
+                                </span>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -429,13 +567,38 @@ export const CustomerReservationsPage: React.FC = () => {
                       </button>
 
                       {res.status === 'COMPLETED' ? (
-                        <button
-                          onClick={() => handleViewReceipt(res.id)}
-                          className="flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          View Receipt
-                        </button>
+                        <>
+                          <button
+                            onClick={() => handleViewReceipt(res.id)}
+                            className="flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            View Receipt
+                          </button>
+
+                          {!existingReturn && (
+                            isWithinReturnWindow ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReturnModal(res)}
+                                className="flex items-center justify-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold rounded-xl transition-colors"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Return Medicine
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                className="flex items-center justify-center gap-1.5 px-3.5 py-2 bg-slate-100 text-slate-400 border border-slate-200 text-xs font-semibold rounded-xl cursor-not-allowed"
+                                title="Returns are only allowed within 8 hours of e-pickup"
+                              >
+                                <Clock className="w-3.5 h-3.5" />
+                                Return period expired
+                              </button>
+                            )
+                          )}
+                        </>
                       ) : isActive ? (
                         <button
                           onClick={() => handleCancelReservation(res.id)}
@@ -507,12 +670,18 @@ export const CustomerReservationsPage: React.FC = () => {
                         ? 'bg-blue-100 text-blue-800 border border-blue-200'
                         : a.type === 'PICKUP_REMINDER_30M'
                         ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                        : a.type === 'RETURN_APPROVED'
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                         : 'bg-rose-100 text-rose-800 border border-rose-200'
                     }`}>
                       {a.type === 'RESERVATION_CONFIRMED'
                         ? '📱 SMS Confirmed'
                         : a.type === 'PICKUP_REMINDER_30M'
                         ? '⏰ 30-Min Reminder'
+                        : a.type === 'RETURN_APPROVED'
+                        ? '✅ Return Approved'
+                        : a.type === 'RETURN_REJECTED'
+                        ? '❌ Return Rejected'
                         : '⚠️ Stock Restored'}
                     </span>
                     <p className="text-xs leading-relaxed">{a.message}</p>
@@ -606,6 +775,125 @@ export const CustomerReservationsPage: React.FC = () => {
         isOpen={isEditProfileOpen}
         onClose={() => setIsEditProfileOpen(false)}
       />
+
+      {/* Strict 8-Hour Sealed Medicine Return Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(selectedResForReturn)}
+        onClose={() => setSelectedResForReturn(null)}
+        title="Request Medicine Return (8-Hour Policy)"
+        maxWidth="max-w-lg"
+      >
+        {selectedResForReturn && (
+          <form onSubmit={handleConfirmReturnSubmit} className="space-y-4">
+            {/* Medicine & Pharmacy Summary */}
+            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 flex items-start gap-3">
+              <MedicineImage
+                medicineId={selectedResForReturn.medicine_id}
+                medicineImageUrl={selectedResForReturn.medicine?.image_url}
+                medicineName={selectedResForReturn.medicine?.display_name || selectedResForReturn.medicine_name}
+                genericName={selectedResForReturn.medicine?.generic_name}
+                strengthForm={selectedResForReturn.medicine?.strength_form || selectedResForReturn.medicine_strength}
+                category={selectedResForReturn.medicine?.category || selectedResForReturn.medicine_category}
+                className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+              />
+              <div className="text-xs space-y-1">
+                <div className="font-extrabold text-slate-900 text-sm">
+                  {selectedResForReturn.medicine?.display_name || selectedResForReturn.medicine_name || 'Medicine'}
+                </div>
+                <div className="text-slate-600">
+                  <strong>Pharmacy:</strong> {selectedResForReturn.pharmacy?.name || selectedResForReturn.pharmacy_name || 'Pharmacy'}
+                </div>
+                <div className="text-slate-700 font-semibold">
+                  <strong>Full Return Quantity:</strong> {selectedResForReturn.quantity} strips / units (₹{selectedResForReturn.total_price})
+                </div>
+                <div className="text-emerald-800 font-bold">
+                  <strong>Return Deadline:</strong>{' '}
+                  {new Date(api.getReturnDeadline(selectedResForReturn)).toLocaleString('en-IN', {
+                    day: 'numeric',
+                    month: 'short',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                    hour12: true,
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Mandatory Strict Return Policy */}
+            <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl space-y-2 text-xs text-rose-950">
+              <div className="flex items-center gap-1.5 font-extrabold text-rose-900">
+                <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+                Strict Medicine Return Policy
+              </div>
+              <p className="leading-relaxed font-semibold">
+                "Medicines can only be returned within 8 hours of successful e-pickup. All medicine strips must be completely unopened, unused, and sealed. Partial returns and opened strips are not accepted."
+              </p>
+              <p className="text-[11px] text-rose-800">
+                All {selectedResForReturn.quantity} strips must be intact. The pharmacy will physically inspect packaging at the counter before approval. Stock is updated only after pharmacy inspection & approval.
+              </p>
+            </div>
+
+            {returnError && (
+              <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-800 font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{returnError}</span>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Return Reason (Optional)
+              </label>
+              <input
+                type="text"
+                value={returnReason}
+                onChange={(e) => setReturnReason(e.target.value)}
+                placeholder="e.g. Doctor changed prescription, purchased extra unopened strips"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+
+            <label className="flex items-start gap-2.5 cursor-pointer p-3 bg-emerald-50/70 rounded-xl border border-emerald-200 text-xs text-slate-800 font-semibold">
+              <input
+                type="checkbox"
+                checked={returnPolicyAccepted}
+                onChange={(e) => setReturnPolicyAccepted(e.target.checked)}
+                className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 shrink-0"
+              />
+              <span>
+                I confirm that all {selectedResForReturn.quantity} strips/units are 100% unopened, unused, and sealed (no partial return).
+              </span>
+            </label>
+
+            <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setSelectedResForReturn(null)}
+                className="px-4 py-2 border border-slate-300 text-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmittingReturn || !returnPolicyAccepted}
+                className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-sm disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5"
+              >
+                {isSubmittingReturn ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Submitting Return...
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Confirm Return Request
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 };

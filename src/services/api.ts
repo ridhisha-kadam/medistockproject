@@ -13,10 +13,13 @@ import {
   UserRole,
   VerificationStatus,
   StockStatus,
-  ReservationStatus
+  ReservationStatus,
+  MedicineReturn,
+  ReturnStatus
 } from '../types/database';
 import { supabase, isLiveSupabaseConfigured, ADMIN_SETUP_SECRET, broadcastRealtimeEvent } from './supabase';
 import { geocodeRegisteredAddress, isValidCoord } from './routing';
+import { getMedicineImageUrl, ALLOWED_IMAGE_MIME_TYPES, MAX_IMAGE_FILE_SIZE_BYTES } from './medicineImages';
 import { 
   PREDEFINED_MEDICINES, 
   THERAPEUTIC_CATEGORIES, 
@@ -295,6 +298,7 @@ class LocalDatabaseStore {
   medicines: Medicine[] = [];
   inventory: InventoryItem[] = [];
   reservations: Reservation[] = [];
+  medicineReturns: MedicineReturn[] = [];
   bills: Bill[] = [];
   auditLogs: AuditLog[] = [];
   alerts: Alert[] = [];
@@ -316,6 +320,7 @@ class LocalDatabaseStore {
       this.pharmacies = [];
       this.inventory = [];
       this.reservations = [];
+      this.medicineReturns = [];
       this.bills = [];
       this.auditLogs = [];
       this.alerts = [];
@@ -337,6 +342,7 @@ class LocalDatabaseStore {
         this.medicines = parsed.medicines || [];
         this.inventory = parsed.inventory || [];
         this.reservations = parsed.reservations || [];
+        this.medicineReturns = parsed.medicineReturns || [];
         this.bills = parsed.bills || [];
         this.auditLogs = parsed.auditLogs || [];
         this.alerts = parsed.alerts || [];
@@ -389,6 +395,7 @@ class LocalDatabaseStore {
         medicines: this.medicines,
         inventory: this.inventory,
         reservations: this.reservations,
+        medicineReturns: this.medicineReturns,
         bills: this.bills,
         auditLogs: this.auditLogs,
         alerts: this.alerts,
@@ -406,6 +413,7 @@ class LocalDatabaseStore {
     this.medicines = [...PREDEFINED_MEDICINES];
     this.inventory = [];
     this.reservations = [];
+    this.medicineReturns = [];
     this.bills = [];
     this.auditLogs = [];
     this.alerts = [];
@@ -519,6 +527,7 @@ class LocalDatabaseStore {
     this.medicines = [...PREDEFINED_MEDICINES];
     this.inventory = [];
     this.reservations = [];
+    this.medicineReturns = [];
     this.bills = [];
     this.auditLogs = [];
     this.alerts = [];
@@ -1209,8 +1218,17 @@ export const api = {
 
           list = data.map((sm: any) => {
             const mapped = medVariantsMap.get(sm.generic_name.toLowerCase().trim()) || medVariantsMap.get(sm.display_name.toLowerCase().trim());
+            const resolvedImg = getMedicineImageUrl({
+              id: fromCloudMedicineId(sm.id),
+              medicineImageUrl: sm.image_url,
+              medicineName: sm.display_name,
+              genericName: sm.generic_name,
+              strengthForm: sm.strength_form,
+              category: sm.category,
+            });
             return {
               ...sm,
+              image_url: resolvedImg,
               variants: (sm.variants && Array.isArray(sm.variants) && sm.variants.length > 0)
                 ? sm.variants
                 : (mapped || [{
@@ -1229,7 +1247,16 @@ export const api = {
             const existingNames = new Set(list.map((m: any) => m.generic_name.toLowerCase().trim()));
             for (const pm of PREDEFINED_MEDICINES) {
               if (!existingNames.has(pm.generic_name.toLowerCase().trim())) {
-                list.push({ ...pm });
+                list.push({
+                  ...pm,
+                  image_url: pm.image_url || getMedicineImageUrl({
+                    id: pm.id,
+                    medicineName: pm.display_name,
+                    genericName: pm.generic_name,
+                    strengthForm: pm.strength_form,
+                    category: pm.category,
+                  }),
+                });
               }
             }
           }
@@ -1242,13 +1269,33 @@ export const api = {
     }
 
     if (list.length === 0) {
-      list = [...localDB.medicines.filter(m => m.catalogue_status === 'ACTIVE')];
+      list = localDB.medicines
+        .filter(m => m.catalogue_status === 'ACTIVE')
+        .map(m => ({
+          ...m,
+          image_url: m.image_url || getMedicineImageUrl({
+            id: m.id,
+            medicineName: m.display_name,
+            genericName: m.generic_name,
+            strengthForm: m.strength_form,
+            category: m.category,
+          }),
+        }));
     }
     if (list.length < PREDEFINED_MEDICINES.length) {
       const existingNames = new Set(list.map((m: any) => m.generic_name.toLowerCase().trim()));
       for (const pm of PREDEFINED_MEDICINES) {
         if (!existingNames.has(pm.generic_name.toLowerCase().trim())) {
-          list.push({ ...pm });
+          list.push({
+            ...pm,
+            image_url: pm.image_url || getMedicineImageUrl({
+              id: pm.id,
+              medicineName: pm.display_name,
+              genericName: pm.generic_name,
+              strengthForm: pm.strength_form,
+              category: pm.category,
+            }),
+          });
         }
       }
     }
@@ -1303,6 +1350,7 @@ export const api = {
     combinationIngredients?: string;
     referenceSource?: string;
     isPrescriptionRequired?: boolean;
+    imageUrl?: string | null;
     variants?: MedicineVariant[];
     createdBy?: string;
   }): Promise<Medicine> {
@@ -1320,6 +1368,13 @@ export const api = {
     }
 
     const medId = generateId();
+    const resolvedMedImg = data.imageUrl?.trim() || getMedicineImageUrl({
+      id: medId,
+      medicineName: data.displayName.trim(),
+      genericName: data.genericName.trim(),
+      strengthForm: data.strengthForm.trim(),
+      category: data.category.trim(),
+    });
     const defaultVariants: MedicineVariant[] = data.variants && data.variants.length > 0 ? data.variants : [
       {
         id: generateId(),
@@ -1349,6 +1404,7 @@ export const api = {
       combination_ingredients: data.combinationIngredients?.trim() || null,
       reference_source: data.referenceSource?.trim() || 'NLEM 2022 / IP',
       is_prescription_required: data.isPrescriptionRequired !== false,
+      image_url: resolvedMedImg,
       catalogue_status: 'ACTIVE',
       variants: defaultVariants,
       created_by: data.createdBy || null,
@@ -1358,7 +1414,15 @@ export const api = {
     if (isLiveSupabaseConfigured()) {
       try {
         const { error } = await supabase.from('medicines').insert([newMed]);
-        if (error) console.warn('Supabase createMedicine error:', error);
+        if (error) {
+          // Graceful retry if image_url column migration is pending in Supabase
+          if (error.message && error.message.toLowerCase().includes('image_url')) {
+            const { image_url: _omit, ...withoutImg } = newMed;
+            await supabase.from('medicines').insert([withoutImg]);
+          } else {
+            console.warn('Supabase createMedicine error:', error);
+          }
+        }
       } catch (e) {
         console.warn('Supabase createMedicine fallback:', e);
       }
@@ -1561,10 +1625,28 @@ export const api = {
         if (!error && data) {
           list = data.map((d: any) => {
             const mId = fromCloudMedicineId(d.medicine_id);
-            const medObj = resolveMedicine(d.medicine_id, cloudMedsMap) || resolveMedicine(mId, cloudMedsMap);
+            const medObjRaw = resolveMedicine(d.medicine_id, cloudMedsMap) || resolveMedicine(mId, cloudMedsMap);
+            const medObj = medObjRaw
+              ? {
+                  ...medObjRaw,
+                  image_url:
+                    medObjRaw.image_url ||
+                    getMedicineImageUrl({
+                      id: mId,
+                      medicineName: medObjRaw.display_name,
+                      genericName: medObjRaw.generic_name,
+                      strengthForm: medObjRaw.strength_form,
+                      category: medObjRaw.category,
+                    }),
+                }
+              : undefined;
+            const prevLocal = localDB.inventory.find(
+              i => i.id === d.id || (i.pharmacy_id === d.pharmacy_id && i.medicine_id === mId)
+            );
             return {
               ...d,
               medicine_id: mId,
+              image_url: d.image_url ?? prevLocal?.image_url ?? null,
               medicine: medObj,
               pharmacy: localDB.pharmacies.find(p => p.id === d.pharmacy_id),
             };
@@ -1602,6 +1684,63 @@ export const api = {
   },
 
   /**
+   * Upload pharmacy medicine packaging image (Camera or Gallery) to Supabase Storage ('medicine-images')
+   * with strict pharmacy ownership boundary and safe compressed fallback.
+   */
+  async uploadMedicineStockImage(
+    fileOrBlob: Blob,
+    pharmacyId: string,
+    medicineId: string,
+    fallbackDataUrl?: string
+  ): Promise<string> {
+    if (!pharmacyId) {
+      throw new Error('Unauthorized: Only verified pharmacy accounts can upload medicine stock images.');
+    }
+    if (fileOrBlob instanceof File) {
+      const mime = (fileOrBlob.type || '').toLowerCase();
+      const ext = fileOrBlob.name?.split('.').pop()?.toLowerCase() || '';
+      if (!ALLOWED_IMAGE_MIME_TYPES.includes(mime) && !['jpg', 'jpeg', 'png', 'webp'].includes(ext)) {
+        throw new Error('Unsupported image format. Allowed: JPG, JPEG, PNG, WebP.');
+      }
+      if (fileOrBlob.size > MAX_IMAGE_FILE_SIZE_BYTES) {
+        throw new Error('Image exceeds maximum 5 MB file size.');
+      }
+    }
+
+    if (isLiveSupabaseConfigured()) {
+      try {
+        const cleanMed = (medicineId || 'stock').replace(/[^a-zA-Z0-9_-]/g, '');
+        const storagePath = `pharmacies/${pharmacyId}/${cleanMed}-${Date.now()}.jpg`;
+        const { data, error } = await supabase.storage
+          .from('medicine-images')
+          .upload(storagePath, fileOrBlob, {
+            contentType: fileOrBlob.type || 'image/jpeg',
+            upsert: true,
+          });
+        if (!error && data?.path) {
+          const { data: pub } = supabase.storage.from('medicine-images').getPublicUrl(data.path);
+          if (pub?.publicUrl) {
+            return pub.publicUrl;
+          }
+        }
+      } catch (err) {
+        console.warn('Supabase Storage upload fallback (using compressed data URL):', err);
+      }
+    }
+
+    if (fallbackDataUrl) {
+      return fallbackDataUrl;
+    }
+
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not process uploaded medicine image.'));
+      reader.readAsDataURL(fileOrBlob);
+    });
+  },
+
+  /**
    * API 15: /api/inventory (POST)
    */
   async addInventoryItem(data: {
@@ -1611,6 +1750,7 @@ export const api = {
     price: number;
     expiryDate: string;
     batchNumber?: string;
+    imageUrl?: string | null;
     updatedBy?: string;
   }): Promise<InventoryItem> {
     if (!data.pharmacyId) throw new Error('Pharmacy ID is required.');
@@ -1624,6 +1764,7 @@ export const api = {
     else if (data.quantity < 10) status = 'LOW_STOCK';
 
     const now = new Date().toISOString();
+    const cleanedImageUrl = data.imageUrl !== undefined ? (data.imageUrl?.trim() || null) : undefined;
 
     const newItem: InventoryItem = {
       id: generateId(),
@@ -1633,6 +1774,7 @@ export const api = {
       price: data.price,
       expiry_date: data.expiryDate,
       batch_number: data.batchNumber?.trim() || null,
+      image_url: cleanedImageUrl ?? null,
       status,
       last_updated: now,
       updated_by: data.updatedBy || null,
@@ -1652,6 +1794,7 @@ export const api = {
         price: data.price,
         expiry_date: data.expiryDate,
         batch_number: data.batchNumber?.trim() || localDB.inventory[existingIdx].batch_number || null,
+        image_url: cleanedImageUrl !== undefined ? cleanedImageUrl : (localDB.inventory[existingIdx].image_url || null),
         status,
         last_updated: now,
       };
@@ -1676,20 +1819,36 @@ export const api = {
           quantity: data.quantity,
           price: data.price,
           expiry_date: data.expiryDate,
+          batch_number: data.batchNumber?.trim() || null,
           status,
           last_updated: now,
+          ...(cleanedImageUrl !== undefined ? { image_url: cleanedImageUrl } : {}),
         };
 
         if (existing) {
-          await supabase.from('inventory').update(payload).eq('id', existing.id);
+          const { error } = await supabase.from('inventory').update(payload).eq('id', existing.id);
+          if (error && error.message?.toLowerCase().includes('image_url')) {
+            const { image_url: _omit, ...withoutImg } = payload;
+            await supabase.from('inventory').update(withoutImg).eq('id', existing.id);
+          }
         } else {
-          await supabase.from('inventory').insert([{
+          const { error } = await supabase.from('inventory').insert([{
             id: newItem.id,
             pharmacy_id: newItem.pharmacy_id,
             medicine_id: cloudMedId,
             ...payload,
             created_at: newItem.created_at,
           }]);
+          if (error && error.message?.toLowerCase().includes('image_url')) {
+            const { image_url: _omit, ...withoutImg } = payload;
+            await supabase.from('inventory').insert([{
+              id: newItem.id,
+              pharmacy_id: newItem.pharmacy_id,
+              medicine_id: cloudMedId,
+              ...withoutImg,
+              created_at: newItem.created_at,
+            }]);
+          }
         }
       } catch (e) {
         console.warn('Supabase addInventoryItem sync fallback:', e);
@@ -1719,16 +1878,29 @@ export const api = {
 
     if (isLiveSupabaseConfigured()) {
       try {
+        const updatePayload = {
+          ...updates,
+          status: newStatus || updates.status,
+          last_updated: now,
+        };
         const { data, error } = await supabase
           .from('inventory')
-          .update({
-            ...updates,
-            status: newStatus || updates.status,
-            last_updated: now,
-          })
+          .update(updatePayload)
           .eq('id', id)
           .select()
           .single();
+        if (error && error.message?.toLowerCase().includes('image_url')) {
+          const { image_url: _omit, ...withoutImg } = updatePayload as any;
+          const { data: retried, error: retryErr } = await supabase
+            .from('inventory')
+            .update(withoutImg)
+            .eq('id', id)
+            .select()
+            .single();
+          if (retried && !retryErr) {
+            return { ...retried, image_url: (updates as any).image_url ?? existingListing?.image_url ?? null };
+          }
+        }
         if (data && !error) return data;
       } catch (e) {
         console.warn('Supabase updateInventoryItem fallback:', e);
@@ -1953,6 +2125,16 @@ export const api = {
         );
       }
 
+      const resolvedImg = getMedicineImageUrl({
+        id: medicine.id,
+        inventoryImageUrl: inv.image_url,
+        medicineImageUrl: medicine.image_url,
+        medicineName: medicine.display_name,
+        genericName: medicine.generic_name,
+        strengthForm: medicine.strength_form,
+        category: medicine.category,
+      });
+
       results.push({
         inventory_id: inv.id,
         medicine_id: medicine.id,
@@ -1962,7 +2144,11 @@ export const api = {
         category: medicine.category,
         strength_form: medicine.strength_form,
         composition: medicine.composition || medicine.active_ingredient || `${medicine.generic_name} ${medicine.strength_form}`,
+        description: medicine.description || null,
+        image_url: resolvedImg,
+        medicine_image_url: medicine.image_url || resolvedImg,
         batch_number: inv.batch_number || null,
+        expiry_date: inv.expiry_date || null,
         pharmacy_id: pharmacy.id,
         pharmacy_name: pharmacy.name,
         pharmacy_address: pharmacy.address,
@@ -2532,11 +2718,22 @@ export const api = {
 
     if (isLiveSupabaseConfigured()) {
       try {
-        await supabase.from('reservations').update({ 
-          status: newStatus, 
+        const resUpdate: any = {
+          status: newStatus,
           updated_at: now,
-          ...(newStatus === 'COMPLETED' ? { collected_at: now } : {})
-        }).eq('id', id);
+          ...(newStatus === 'COMPLETED' ? { collected_at: now } : {}),
+        };
+        const { error: resUpErr } = await supabase.from('reservations').update(resUpdate).eq('id', id);
+        if (resUpErr && resUpErr.message?.toLowerCase().includes('collected_at')) {
+          await supabase.from('reservations').update({ status: newStatus, updated_at: now }).eq('id', id);
+        }
+        const localResIdx = localDB.reservations.findIndex(r => r.id === id);
+        if (localResIdx !== -1) {
+          localDB.reservations[localResIdx].status = newStatus;
+          localDB.reservations[localResIdx].updated_at = now;
+          if (newStatus === 'COMPLETED') localDB.reservations[localResIdx].collected_at = now;
+          localDB.save();
+        }
         if (customerStatusAlert) {
           try {
             await supabase.from('alerts').insert([{
@@ -2716,9 +2913,14 @@ export const api = {
     collectedReservations: number;
     expiredReservations: number;
     cancelledReservations: number;
+    totalReturns: number;
+    pendingReturns: number;
+    approvedReturns: number;
+    rejectedReturns: number;
     pharmacies: Pharmacy[];
     medicines: Medicine[];
     reservations: Reservation[];
+    medicineReturns: MedicineReturn[];
     customers: Profile[];
     auditLogs: AuditLog[];
   }> {
@@ -2843,6 +3045,22 @@ export const api = {
       bill: localDB.bills.find(b => b.reservation_id === r.id),
     })).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
+    const enrichedMeds = allMeds.map(m => ({
+      ...m,
+      image_url: m.image_url || getMedicineImageUrl({
+        id: m.id,
+        medicineName: m.display_name,
+        genericName: m.generic_name,
+        strengthForm: m.strength_form,
+        category: m.category,
+      }),
+    }));
+
+    const allReturns = await this.getAllReturns();
+    const pendingRetCount = allReturns.filter(rt => rt.status === 'REQUESTED').length;
+    const approvedRetCount = allReturns.filter(rt => rt.status === 'APPROVED').length;
+    const rejectedRetCount = allReturns.filter(rt => rt.status === 'REJECTED').length;
+
     return {
       totalCustomers: customers.length,
       totalPharmacies: allPharmacies.length,
@@ -2859,9 +3077,14 @@ export const api = {
       collectedReservations: collectedRes,
       expiredReservations: expiredRes,
       cancelledReservations: cancelledRes,
+      totalReturns: allReturns.length,
+      pendingReturns: pendingRetCount,
+      approvedReturns: approvedRetCount,
+      rejectedReturns: rejectedRetCount,
       pharmacies: [...allPharmacies],
-      medicines: [...allMeds],
+      medicines: enrichedMeds,
       reservations: populatedReservations,
+      medicineReturns: allReturns,
       customers: [...customers],
       auditLogs: [...localDB.auditLogs].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).slice(0, 30),
     };
@@ -3246,20 +3469,37 @@ export const api = {
   async getPharmacyAlerts(pharmacyId: string): Promise<Alert[]> {
     await this.checkAndExpireReservations();
     let cloudAlerts: Alert[] = [];
+    const customerOnlyTypes = new Set([
+      'RESERVATION_ACCEPTED',
+      'RESERVATION_REJECTED',
+      'READY_FOR_COLLECTION',
+      'RESERVATION_COMPLETED',
+      'RESERVATION_EXPIRED',
+      'RESERVATION_CONFIRMED',
+      'RETURN_APPROVED',
+      'RETURN_REJECTED',
+    ]);
     if (isLiveSupabaseConfigured()) {
       try {
         const { data, error } = await supabase.from('alerts').select('*').eq('pharmacy_id', pharmacyId);
         if (data && !error) {
-          cloudAlerts = data.map((d: any) => ({
-            ...d,
-            message: d.message ? d.message.replace(/^\[FOR_USER:[^\]]+\]\s*/, '') : d.message,
-          }));
+          cloudAlerts = data
+            .filter((d: any) => !customerOnlyTypes.has(d.type))
+            .map((d: any) => ({
+              ...d,
+              message: d.message
+                ? d.message
+                    .replace(/^\[RETURN_JSON:[^\]]+\]\s*/, '')
+                    .replace(/^\[RETURN_DECISION_JSON:[^\]]+\]\s*/, '')
+                    .replace(/^\[FOR_USER:[^\]]+\]\s*/, '')
+                : d.message,
+            }));
         }
       } catch (e) {
         console.warn('Supabase getPharmacyAlerts fallback:', e);
       }
     }
-    const localItems = localDB.alerts.filter(a => a.pharmacy_id === pharmacyId);
+    const localItems = localDB.alerts.filter(a => a.pharmacy_id === pharmacyId && !customerOnlyTypes.has(a.type));
     const cloudIds = new Set(cloudAlerts.map(a => a.id));
     const merged = [...cloudAlerts, ...localItems.filter(l => !cloudIds.has(l.id))];
     return merged.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
@@ -3279,7 +3519,12 @@ export const api = {
           cloudAlerts = data.map((d: any) => ({
             ...d,
             user_id: userId,
-            message: d.message ? d.message.replace(`[FOR_USER:${userId}] `, '').replace(`[FOR_USER:${userId}]`, '') : d.message,
+            message: d.message
+              ? d.message
+                  .replace(/^\[RETURN_DECISION_JSON:[^\]]+\]\s*/, '')
+                  .replace(`[FOR_USER:${userId}] `, '')
+                  .replace(`[FOR_USER:${userId}]`, '')
+              : d.message,
           }));
         }
       } catch (e) {
@@ -3332,11 +3577,17 @@ export const api = {
         const { data, error } = await supabase
           .from('alerts')
           .select('*')
-          .or('type.eq.PHARMACY_PENDING_APPROVAL,type.ilike.ADMIN_%');
+          .or('type.eq.PHARMACY_PENDING_APPROVAL,type.ilike.ADMIN_%,type.eq.RETURN_REQUESTED');
         if (data && !error) {
           cloudAlerts = data.map((a: any) => ({
             ...a,
             user_id: 'admin',
+            message: a.message
+              ? a.message
+                  .replace(/^\[RETURN_JSON:[^\]]+\]\s*/, '')
+                  .replace(/^\[RETURN_DECISION_JSON:[^\]]+\]\s*/, '')
+                  .replace(/^\[FOR_USER:[^\]]+\]\s*/, '')
+              : a.message,
           }));
         }
       } catch (e) {
@@ -3346,11 +3597,596 @@ export const api = {
     const localAlerts = localDB.alerts.filter(a => 
       a.user_id === 'admin' || 
       a.type === 'PHARMACY_PENDING_APPROVAL' || 
+      a.type === 'RETURN_REQUESTED' ||
       a.type.startsWith('ADMIN_')
     );
     const existingIds = new Set(cloudAlerts.map(a => a.id));
     const merged = [...cloudAlerts, ...localAlerts.filter(l => !existingIds.has(l.id))];
     return merged.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  },
+
+  // ----------------------------------------------------------------------------
+  // 9. MEDICINE RETURN WORKFLOW (8-Hour Post E-Pickup Sealed Strip Policy)
+  // ----------------------------------------------------------------------------
+
+  getReturnDeadline(reservation: Reservation): string {
+    const pickupIso = reservation.collected_at || reservation.updated_at || reservation.created_at;
+    const pickupMs = new Date(pickupIso).getTime();
+    return new Date(pickupMs + 8 * 60 * 60 * 1000).toISOString();
+  },
+
+  async requestMedicineReturn(data: {
+    reservationId: string;
+    userId: string;
+    reason?: string;
+    policyAccepted: boolean;
+  }): Promise<{ success: boolean; medicineReturn: MedicineReturn }> {
+    if (!data.policyAccepted) {
+      throw new Error('You must confirm the strict unopened and sealed return policy before submitting.');
+    }
+
+    const res = await this.getReservationById(data.reservationId);
+    if (!res) {
+      throw new Error('Reservation record not found.');
+    }
+    if (res.user_id !== data.userId) {
+      throw new Error('Unauthorized: You can only return medicines from your own reservations.');
+    }
+    if (res.status !== 'COMPLETED') {
+      throw new Error('Returns are only available for reservations that have completed e-pickup.');
+    }
+
+    const existingLocal = localDB.medicineReturns.find(r => r.reservation_id === data.reservationId);
+    if (existingLocal) {
+      throw new Error('A return request has already been submitted for this reservation.');
+    }
+
+    const pickupIso = res.collected_at || res.updated_at || res.created_at;
+    const pickupMs = new Date(pickupIso).getTime();
+    const deadlineMs = pickupMs + 8 * 60 * 60 * 1000;
+    const deadlineIso = new Date(deadlineMs).toISOString();
+
+    if (Date.now() > deadlineMs) {
+      throw new Error('Return period expired: Medicines can only be returned within 8 hours of successful e-pickup.');
+    }
+
+    const now = new Date().toISOString();
+    const medObj =
+      res.medicine ||
+      localDB.medicines.find(m => m.id === res.medicine_id) ||
+      PREDEFINED_MEDICINES.find(m => m.id === res.medicine_id);
+    const invItem = localDB.inventory.find(
+      i => i.pharmacy_id === res.pharmacy_id && i.medicine_id === res.medicine_id
+    );
+    const resolvedImage = getMedicineImageUrl({
+      id: res.medicine_id,
+      inventoryImageUrl: invItem?.image_url,
+      medicineImageUrl: medObj?.image_url,
+      medicineName: medObj?.display_name || res.medicine_name,
+      genericName: medObj?.generic_name,
+      strengthForm: medObj?.strength_form || res.medicine_strength,
+      category: medObj?.category || res.medicine_category,
+    });
+    const medTitle = medObj?.display_name || res.medicine_name || 'Medicine';
+    const pharmTitle = res.pharmacy?.name || res.pharmacy_name || 'Pharmacy';
+    const custName = res.user?.full_name || res.customer_name || 'Customer';
+    const custPhone = res.user?.mobile_number || res.customer_phone || '';
+
+    let returnId = generateId();
+
+    if (isLiveSupabaseConfigured()) {
+      let handledByTableOrRpc = false;
+      try {
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('request_medicine_return_atomic', {
+          p_reservation_id: data.reservationId,
+          p_user_id: data.userId,
+          p_reason: data.reason?.trim() || null,
+          p_policy_accepted: true,
+          p_medicine_image_url: resolvedImage,
+        });
+
+        if (!rpcErr && rpcData?.return_id) {
+          returnId = rpcData.return_id;
+          handledByTableOrRpc = true;
+        } else if (rpcErr) {
+          const msg = rpcErr.message || '';
+          const isSchemaOrMissingFn =
+            msg.includes('schema cache') ||
+            msg.includes('Could not find the function') ||
+            msg.includes('does not exist') ||
+            rpcErr.code === 'PGRST202' ||
+            rpcErr.code === '42883';
+
+          // Only rethrow genuine business rule rejections (never missing-RPC schema errors)
+          if (
+            !isSchemaOrMissingFn &&
+            (msg.includes('Return period expired') ||
+              msg.includes('already exists') ||
+              msg.includes('Unauthorized') ||
+              msg.includes('e-pickup') ||
+              msg.includes('unopened & sealed medicine return policy'))
+          ) {
+            throw new Error(msg);
+          }
+
+          // Fallback if RPC not yet installed: try direct medicine_returns table insert
+          const { error: tblErr } = await supabase.from('medicine_returns').insert([{
+            id: returnId,
+            reservation_id: data.reservationId,
+            user_id: data.userId,
+            pharmacy_id: res.pharmacy_id,
+            medicine_id: toCloudMedicineId(res.medicine_id),
+            inventory_id: invItem?.id || null,
+            quantity: res.quantity,
+            unit_price: res.unit_price,
+            total_refund_amount: res.total_price,
+            medicine_name: medTitle,
+            medicine_image_url: resolvedImage,
+            pharmacy_name: pharmTitle,
+            customer_name: custName,
+            customer_phone: custPhone,
+            status: 'REQUESTED',
+            policy_accepted: true,
+            unopened_sealed_verified: false,
+            reason: data.reason?.trim() || null,
+            pickup_timestamp: pickupIso,
+            return_deadline: deadlineIso,
+            stock_restored: false,
+            requested_at: now,
+          }]);
+          if (!tblErr) {
+            handledByTableOrRpc = true;
+            await supabase.from('alerts').insert([{
+              id: generateId(),
+              pharmacy_id: res.pharmacy_id,
+              type: 'RETURN_REQUESTED',
+              message: `Return Requested: ${custName} requested a return for ${medTitle} (Qty: ${res.quantity}). Physical inspection of unopened sealed strips required before approval.`,
+              read_status: false,
+              created_at: now,
+            }]);
+          } else {
+            console.warn('Supabase medicine_returns fallback (persisting return alert sync):', tblErr.message);
+          }
+        }
+      } catch (fallbackErr: any) {
+        const msg = fallbackErr?.message || '';
+        if (
+          msg.includes('Return period expired') ||
+          msg.includes('already exists') ||
+          msg.includes('Unauthorized') ||
+          msg.includes('e-pickup') ||
+          msg.includes('unopened & sealed')
+        ) {
+          throw fallbackErr;
+        }
+        console.warn('Supabase return RPC fallback notice:', msg);
+      }
+
+      // Cross-device Supabase cloud fallback when medicine_returns SQL table hasn't been created yet
+      if (!handledByTableOrRpc) {
+        try {
+          const compactPayload = {
+            id: returnId,
+            reservation_id: data.reservationId,
+            user_id: data.userId,
+            pharmacy_id: res.pharmacy_id,
+            medicine_id: res.medicine_id,
+            inventory_id: invItem?.id || null,
+            quantity: res.quantity,
+            unit_price: res.unit_price,
+            total_refund_amount: res.total_price,
+            medicine_name: medTitle,
+            pharmacy_name: pharmTitle,
+            customer_name: custName,
+            customer_phone: custPhone,
+            status: 'REQUESTED',
+            policy_accepted: true,
+            unopened_sealed_verified: false,
+            reason: data.reason?.trim() || null,
+            pickup_timestamp: pickupIso,
+            return_deadline: deadlineIso,
+            stock_restored: false,
+            requested_at: now,
+          };
+          await supabase.from('alerts').insert([{
+            id: generateId(),
+            pharmacy_id: res.pharmacy_id,
+            type: 'RETURN_REQUESTED',
+            message: `[RETURN_JSON:${JSON.stringify(compactPayload)}] Return Requested: ${custName} requested a return for ${medTitle} (Qty: ${res.quantity}). Physical inspection of unopened sealed strips required before approval.`,
+            read_status: false,
+            created_at: now,
+          }]);
+        } catch (alertErr) {
+          console.warn('Supabase return alert sync fallback:', alertErr);
+        }
+      }
+    }
+
+    const newReturn: MedicineReturn = {
+      id: returnId,
+      reservation_id: data.reservationId,
+      user_id: data.userId,
+      pharmacy_id: res.pharmacy_id,
+      medicine_id: res.medicine_id,
+      inventory_id: invItem?.id || null,
+      quantity: res.quantity,
+      unit_price: res.unit_price,
+      total_refund_amount: res.total_price,
+      medicine_name: medTitle,
+      medicine_image_url: resolvedImage,
+      pharmacy_name: pharmTitle,
+      customer_name: custName,
+      customer_phone: custPhone,
+      status: 'REQUESTED',
+      policy_accepted: true,
+      unopened_sealed_verified: false,
+      reason: data.reason?.trim() || null,
+      pickup_timestamp: pickupIso,
+      return_deadline: deadlineIso,
+      stock_restored: false,
+      requested_at: now,
+      created_at: now,
+      updated_at: now,
+      reservation: res,
+      pharmacy: res.pharmacy,
+      medicine: medObj,
+      user: res.user,
+    };
+
+    localDB.medicineReturns.unshift(newReturn);
+    localDB.alerts.unshift({
+      id: generateId(),
+      pharmacy_id: res.pharmacy_id,
+      listing_id: invItem?.id || null,
+      type: 'RETURN_REQUESTED',
+      message: `Return Requested: ${custName} requested a return for ${medTitle} (Qty: ${res.quantity}). Physical inspection of unopened sealed strips required before approval.`,
+      read_status: false,
+      created_at: now,
+    });
+    localDB.auditLogs.unshift({
+      id: generateId(),
+      actor_user_id: data.userId,
+      action: 'MEDICINE_RETURN_REQUESTED',
+      entity_type: 'MEDICINE_RETURNS',
+      entity_id: returnId,
+      details: { reservation_id: data.reservationId, quantity: res.quantity, deadline: deadlineIso },
+      created_at: now,
+    });
+    localDB.save();
+
+    broadcastRealtimeEvent('RETURN_CHANGED', { pharmacyId: res.pharmacy_id, returnId, reservationId: data.reservationId });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('medistock_return_updated'));
+      window.dispatchEvent(new CustomEvent('medistock_alert_updated'));
+    }
+
+    return { success: true, medicineReturn: newReturn };
+  },
+
+  async reviewMedicineReturn(data: {
+    returnId: string;
+    pharmacyId: string;
+    actorUserId: string;
+    decision: 'APPROVED' | 'REJECTED';
+    unopenedSealedVerified: boolean;
+    notes?: string;
+  }): Promise<{ success: boolean; status: ReturnStatus }> {
+    const allReturns = await this.getAllReturns();
+    const target = allReturns.find(r => r.id === data.returnId);
+    if (!target) {
+      throw new Error('Return request not found.');
+    }
+    if (target.pharmacy_id !== data.pharmacyId) {
+      throw new Error('Unauthorized: You can only review return requests belonging to your pharmacy.');
+    }
+    if (target.status !== 'REQUESTED') {
+      throw new Error(`This return request has already been ${target.status.toLowerCase()}.`);
+    }
+
+    if (data.decision === 'APPROVED' && !data.unopenedSealedVerified) {
+      throw new Error('Physical inspection failed: All medicine strips must be confirmed completely unopened, unused, and sealed before approving.');
+    }
+    if (data.decision === 'REJECTED' && !data.notes?.trim()) {
+      throw new Error('Please enter a rejection reason (e.g., opened strip, broken seal, or damaged packaging).');
+    }
+
+    const now = new Date().toISOString();
+    let handledByRpc = false;
+
+    if (isLiveSupabaseConfigured()) {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('review_medicine_return_atomic', {
+        p_return_id: data.returnId,
+        p_pharmacy_id: data.pharmacyId,
+        p_actor_user_id: data.actorUserId,
+        p_decision: data.decision,
+        p_unopened_sealed_verified: data.unopenedSealedVerified,
+        p_notes: data.notes?.trim() || null,
+      });
+
+      if (!rpcErr && rpcRes?.success) {
+        handledByRpc = true;
+      } else if (rpcErr) {
+        const msg = rpcErr.message || '';
+        if (msg.includes('Unauthorized') || msg.includes('already been processed') || msg.includes('Physical verification failed')) {
+          throw new Error(msg);
+        }
+      }
+    }
+
+    // Only restore sellable inventory on APPROVED sealed verification & stock_restored === false
+    if (data.decision === 'APPROVED' && !target.stock_restored) {
+      if (!handledByRpc) {
+        const invList = await this.getInventory({ pharmacyId: target.pharmacy_id, medicineId: target.medicine_id });
+        if (invList.length > 0) {
+          await this.updateInventoryItem(
+            invList[0].id,
+            { quantity: invList[0].quantity + target.quantity },
+            data.pharmacyId
+          );
+        }
+      } else {
+        const invIdx = localDB.inventory.findIndex(
+          i => i.pharmacy_id === target.pharmacy_id && i.medicine_id === target.medicine_id
+        );
+        if (invIdx !== -1) {
+          const updatedQty = localDB.inventory[invIdx].quantity + target.quantity;
+          localDB.inventory[invIdx].quantity = updatedQty;
+          localDB.inventory[invIdx].status = updatedQty >= 10 ? 'AVAILABLE' : updatedQty > 0 ? 'LOW_STOCK' : 'OUT_OF_STOCK';
+          localDB.inventory[invIdx].last_updated = now;
+        }
+      }
+    }
+
+    const updatedRecord: MedicineReturn = {
+      ...target,
+      status: data.decision,
+      unopened_sealed_verified: data.decision === 'APPROVED',
+      inspection_notes: data.notes?.trim() || (data.decision === 'APPROVED' ? 'Verified all strips completely unopened, unused, and sealed.' : null),
+      rejection_reason: data.decision === 'REJECTED' ? (data.notes?.trim() || 'Opened or damaged packaging') : null,
+      stock_restored: data.decision === 'APPROVED',
+      reviewed_by: data.actorUserId,
+      reviewed_at: now,
+      updated_at: now,
+    };
+
+    const idx = localDB.medicineReturns.findIndex(r => r.id === data.returnId);
+    if (idx !== -1) {
+      localDB.medicineReturns[idx] = updatedRecord;
+    } else {
+      localDB.medicineReturns.unshift(updatedRecord);
+    }
+
+    const custMsg = data.decision === 'APPROVED'
+      ? `Return Approved: ${target.pharmacy_name || 'Pharmacy'} verified sealed packaging and approved your return for ${target.medicine_name} (Qty: ${target.quantity}). Refund amount: ₹${target.total_refund_amount}.`
+      : `Return Rejected: ${target.pharmacy_name || 'Pharmacy'} rejected your return for ${target.medicine_name}. Reason: ${data.notes?.trim() || 'Packaging opened or damaged.'}`;
+
+    const alertType = data.decision === 'APPROVED' ? 'RETURN_APPROVED' : 'RETURN_REJECTED';
+
+    localDB.alerts.unshift({
+      id: generateId(),
+      pharmacy_id: target.pharmacy_id,
+      user_id: target.user_id,
+      type: alertType,
+      message: custMsg,
+      read_status: false,
+      created_at: now,
+    });
+
+    if (isLiveSupabaseConfigured() && !handledByRpc) {
+      const decisionTag = JSON.stringify({
+        returnId: data.returnId,
+        reservationId: target.reservation_id,
+        status: data.decision,
+        inspection_notes: updatedRecord.inspection_notes,
+        rejection_reason: updatedRecord.rejection_reason,
+        stock_restored: updatedRecord.stock_restored,
+        reviewed_by: data.actorUserId,
+        reviewed_at: now,
+      });
+
+      try {
+        const { error: updErr } = await supabase.from('medicine_returns').update({
+          status: updatedRecord.status,
+          unopened_sealed_verified: updatedRecord.unopened_sealed_verified,
+          inspection_notes: updatedRecord.inspection_notes,
+          rejection_reason: updatedRecord.rejection_reason,
+          stock_restored: updatedRecord.stock_restored,
+          reviewed_by: data.actorUserId,
+          reviewed_at: now,
+          updated_at: now,
+        }).eq('id', data.returnId);
+        if (updErr) {
+          console.warn('Supabase medicine_returns update fallback:', updErr.message);
+        }
+      } catch (err) {
+        console.warn('Supabase medicine_returns update fallback:', err);
+      }
+
+      try {
+        await supabase.from('alerts').insert([{
+          id: generateId(),
+          pharmacy_id: target.pharmacy_id,
+          type: alertType,
+          message: `[RETURN_DECISION_JSON:${decisionTag}] [FOR_USER:${target.user_id}] ${custMsg}`,
+          read_status: false,
+          created_at: now,
+        }]);
+      } catch (err) {
+        console.warn('Supabase reviewMedicineReturn alert fallback:', err);
+      }
+    }
+
+    localDB.auditLogs.unshift({
+      id: generateId(),
+      actor_user_id: data.actorUserId,
+      action: data.decision === 'APPROVED' ? 'MEDICINE_RETURN_APPROVED' : 'MEDICINE_RETURN_REJECTED',
+      entity_type: 'MEDICINE_RETURNS',
+      entity_id: data.returnId,
+      details: { decision: data.decision, unopenedSealedVerified: data.unopenedSealedVerified, notes: data.notes },
+      created_at: now,
+    });
+    localDB.save();
+
+    broadcastRealtimeEvent('RETURN_CHANGED', { pharmacyId: target.pharmacy_id, userId: target.user_id, returnId: data.returnId });
+    broadcastRealtimeEvent('INVENTORY_CHANGED', { pharmacyId: target.pharmacy_id, medicineId: target.medicine_id });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('medistock_return_updated'));
+      window.dispatchEvent(new CustomEvent('medistock_alert_updated'));
+      window.dispatchEvent(new CustomEvent('medistock_stock_updated'));
+    }
+
+    return { success: true, status: data.decision };
+  },
+
+  async getAllReturns(): Promise<MedicineReturn[]> {
+    let remoteRows: MedicineReturn[] = [];
+    if (isLiveSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('medicine_returns')
+          .select('*')
+          .order('requested_at', { ascending: false });
+        if (!error && data) {
+          remoteRows = data.map((r: any) => ({
+            ...r,
+            medicine_id: fromCloudMedicineId(r.medicine_id),
+          }));
+          for (const rr of remoteRows) {
+            const idx = localDB.medicineReturns.findIndex(lr => lr.id === rr.id || lr.reservation_id === rr.reservation_id);
+            if (idx !== -1) localDB.medicineReturns[idx] = rr;
+            else localDB.medicineReturns.push(rr);
+          }
+          localDB.save();
+        }
+      } catch (e) {
+        console.warn('Supabase getAllReturns fallback:', e);
+      }
+
+      // Cross-device fallback via public.alerts when medicine_returns SQL table hasn't been created yet
+      try {
+        const { data: alertRows, error: alertErr } = await supabase
+          .from('alerts')
+          .select('*')
+          .in('type', ['RETURN_REQUESTED', 'RETURN_APPROVED', 'RETURN_REJECTED'])
+          .order('created_at', { ascending: true });
+
+        if (!alertErr && alertRows) {
+          const reconstructed = new Map<string, MedicineReturn>();
+          for (const row of remoteRows) {
+            reconstructed.set(row.reservation_id || row.id, row);
+          }
+
+          for (const a of alertRows as any[]) {
+            const msg = String(a.message || '');
+            const reqMatch = msg.match(/^\[RETURN_JSON:([^\]]+)\]/);
+            if (reqMatch) {
+              try {
+                const payload = JSON.parse(reqMatch[1]);
+                const key = payload.reservation_id || payload.id;
+                if (!reconstructed.has(key)) {
+                  const resObj = localDB.reservations.find(r => r.id === payload.reservation_id);
+                  const medId = fromCloudMedicineId(payload.medicine_id || resObj?.medicine_id || '');
+                  const medObj = localDB.medicines.find(m => m.id === medId) || PREDEFINED_MEDICINES.find(m => m.id === medId);
+                  const fallbackRec: MedicineReturn = {
+                    id: payload.id,
+                    reservation_id: payload.reservation_id,
+                    user_id: payload.user_id,
+                    pharmacy_id: payload.pharmacy_id || a.pharmacy_id,
+                    medicine_id: medId,
+                    medicine_name: payload.medicine_name || medObj?.display_name || 'Medicine',
+                    medicine_image_url: payload.medicine_image_url || null,
+                    pharmacy_name: payload.pharmacy_name || 'Pharmacy',
+                    quantity: payload.quantity || resObj?.quantity || 1,
+                    unit_price: payload.unit_price || resObj?.unit_price || 0,
+                    total_refund_amount: payload.total_refund_amount || resObj?.total_price || 0,
+                    reason: payload.reason || payload.return_reason || null,
+                    status: 'REQUESTED',
+                    policy_accepted: true,
+                    unopened_sealed_verified: false,
+                    inspection_notes: null,
+                    rejection_reason: null,
+                    stock_restored: false,
+                    pickup_timestamp: payload.pickup_timestamp || payload.pickup_completed_at || a.created_at,
+                    return_deadline: payload.return_deadline || payload.return_deadline_at || a.created_at,
+                    requested_at: payload.requested_at || a.created_at,
+                    reviewed_by: null,
+                    reviewed_at: null,
+                    created_at: payload.requested_at || a.created_at,
+                    updated_at: payload.requested_at || a.created_at,
+                  };
+                  reconstructed.set(key, fallbackRec);
+                }
+              } catch (_) {}
+            }
+
+            const decMatch = msg.match(/^\[RETURN_DECISION_JSON:([^\]]+)\]/);
+            if (decMatch) {
+              try {
+                const dec = JSON.parse(decMatch[1]);
+                const key = dec.reservationId || dec.returnId;
+                const existing = reconstructed.get(key) || localDB.medicineReturns.find(lr => lr.id === dec.returnId || lr.reservation_id === dec.reservationId);
+                if (existing) {
+                  const merged: MedicineReturn = {
+                    ...existing,
+                    status: dec.status,
+                    unopened_sealed_verified: dec.status === 'APPROVED',
+                    inspection_notes: dec.inspection_notes ?? existing.inspection_notes,
+                    rejection_reason: dec.rejection_reason ?? existing.rejection_reason,
+                    stock_restored: Boolean(dec.stock_restored),
+                    reviewed_by: dec.reviewed_by ?? existing.reviewed_by,
+                    reviewed_at: dec.reviewed_at ?? a.created_at,
+                    updated_at: dec.reviewed_at ?? a.created_at,
+                  };
+                  reconstructed.set(existing.reservation_id || existing.id, merged);
+                }
+              } catch (_) {}
+            }
+          }
+          remoteRows = Array.from(reconstructed.values());
+        }
+      } catch (e) {
+        console.warn('Supabase alert-based getAllReturns fallback:', e);
+      }
+    }
+
+    const byId = new Map<string, MedicineReturn>();
+    for (const r of [...localDB.medicineReturns, ...remoteRows]) {
+      byId.set(r.reservation_id || r.id, r);
+    }
+
+    return Array.from(byId.values())
+      .map(r => {
+        const medObj = localDB.medicines.find(m => m.id === r.medicine_id) || PREDEFINED_MEDICINES.find(m => m.id === r.medicine_id);
+        const pharmObj = localDB.pharmacies.find(p => p.id === r.pharmacy_id);
+        const userObj = localDB.profiles.find(u => u.id === r.user_id);
+        return {
+          ...r,
+          medicine_image_url:
+            r.medicine_image_url ||
+            getMedicineImageUrl({
+              id: r.medicine_id,
+              medicineImageUrl: medObj?.image_url,
+              medicineName: r.medicine_name || medObj?.display_name,
+              genericName: medObj?.generic_name,
+              strengthForm: medObj?.strength_form,
+              category: medObj?.category,
+            }),
+          medicine: medObj,
+          pharmacy: pharmObj,
+          user: userObj,
+        };
+      })
+      .sort((a, b) => new Date(b.requested_at || b.created_at).getTime() - new Date(a.requested_at || a.created_at).getTime());
+  },
+
+  async getUserReturns(userId: string): Promise<MedicineReturn[]> {
+    const all = await this.getAllReturns();
+    return all.filter(r => r.user_id === userId);
+  },
+
+  async getPharmacyReturns(pharmacyId: string): Promise<MedicineReturn[]> {
+    const all = await this.getAllReturns();
+    return all.filter(r => r.pharmacy_id === pharmacyId);
   },
 
   
@@ -3361,12 +4197,13 @@ export const api = {
   async syncCloudDatabase(): Promise<void> {
     if (!isLiveSupabaseConfigured()) return;
     try {
-      const [pRes, uRes, iRes, rRes, mRes] = await Promise.all([
+      const [pRes, uRes, iRes, rRes, mRes, retRes] = await Promise.all([
         supabase.from('pharmacies').select('*'),
         supabase.from('profiles').select('*'),
         supabase.from('inventory').select('*'),
         supabase.from('reservations').select('*'),
-        supabase.from('medicines').select('*').range(0, 1000)
+        supabase.from('medicines').select('*').range(0, 1000),
+        supabase.from('medicine_returns').select('*').order('requested_at', { ascending: false })
       ]);
 
       if (pRes.data && pRes.data.length > 0) {
@@ -3411,9 +4248,11 @@ export const api = {
       if (iRes.data && iRes.data.length > 0) {
         localDB.inventory = iRes.data.map((d: any) => {
           const mId = fromCloudMedicineId(d.medicine_id);
+          const prevLocal = localDB.inventory.find(i => i.id === d.id || (i.pharmacy_id === d.pharmacy_id && i.medicine_id === mId));
           return {
             ...d,
             medicine_id: mId,
+            image_url: d.image_url ?? prevLocal?.image_url ?? null,
             medicine: localDB.medicines.find(m => m.id === mId) || PREDEFINED_MEDICINES.find(m => m.id === mId),
             pharmacy: localDB.pharmacies.find(p => p.id === d.pharmacy_id),
           };
@@ -3423,6 +4262,12 @@ export const api = {
         localDB.reservations = rRes.data.map((r: any) => ({
           ...r,
           medicine_id: fromCloudMedicineId(r.medicine_id),
+        }));
+      }
+      if (retRes?.data && !retRes.error) {
+        localDB.medicineReturns = retRes.data.map((rt: any) => ({
+          ...rt,
+          medicine_id: fromCloudMedicineId(rt.medicine_id),
         }));
       }
       localDB.save();

@@ -53,6 +53,12 @@ export const initSupabaseRealtime = (onEvent?: (eventType: string, payload: any)
         if (onEvent) onEvent('RESERVATION_CHANGED', p.payload);
         window.dispatchEvent(new CustomEvent('medistock_alert_updated', { detail: p.payload }));
       })
+      .on('broadcast', { event: 'RETURN_CHANGED' }, (p: any) => {
+        if (onEvent) onEvent('RETURN_CHANGED', p.payload);
+        window.dispatchEvent(new CustomEvent('medistock_return_updated', { detail: p.payload }));
+        window.dispatchEvent(new CustomEvent('medistock_alert_updated', { detail: p.payload }));
+        window.dispatchEvent(new CustomEvent('medistock_stock_updated', { detail: p.payload }));
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory' }, (p: any) => {
         if (onEvent) onEvent('INVENTORY_CHANGED', p);
         window.dispatchEvent(new CustomEvent('medistock_stock_updated', { detail: p }));
@@ -65,6 +71,12 @@ export const initSupabaseRealtime = (onEvent?: (eventType: string, payload: any)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, (p: any) => {
         if (onEvent) onEvent('RESERVATION_CHANGED', p);
         window.dispatchEvent(new CustomEvent('medistock_alert_updated', { detail: p }));
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'medicine_returns' }, (p: any) => {
+        if (onEvent) onEvent('RETURN_CHANGED', p);
+        window.dispatchEvent(new CustomEvent('medistock_return_updated', { detail: p }));
+        window.dispatchEvent(new CustomEvent('medistock_alert_updated', { detail: p }));
+        window.dispatchEvent(new CustomEvent('medistock_stock_updated', { detail: p }));
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, (p: any) => {
         if (onEvent) onEvent('USER_PROFILE_CHANGED', p);
@@ -84,7 +96,7 @@ export const initSupabaseRealtime = (onEvent?: (eventType: string, payload: any)
   }
 };
 
-export const broadcastRealtimeEvent = (event: 'INVENTORY_CHANGED' | 'PHARMACY_STATUS_CHANGED' | 'RESERVATION_CHANGED' | 'USER_PROFILE_CHANGED', payload: any = {}) => {
+export const broadcastRealtimeEvent = (event: 'INVENTORY_CHANGED' | 'PHARMACY_STATUS_CHANGED' | 'RESERVATION_CHANGED' | 'RETURN_CHANGED' | 'USER_PROFILE_CHANGED', payload: any = {}) => {
   if (!isLiveSupabaseConfigured() || !globalRealtimeChannel) return;
   try {
     globalRealtimeChannel.send({

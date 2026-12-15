@@ -2,11 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
-import { Pharmacy, AuditLog, VerificationStatus, Profile, Medicine, MedicineVariant } from '../types/database';
+import { Pharmacy, AuditLog, VerificationStatus, Profile, Medicine, MedicineVariant, MedicineReturn } from '../types/database';
 import { THERAPEUTIC_CATEGORIES, PREDEFINED_MEDICINES } from '../data/medicineCatalogData';
 import { StatusBadge } from '../components/StatusBadge';
 import { Modal } from '../components/Modal';
 import { EditPharmacyModal } from '../components/EditPharmacyModal';
+import { MedicineImage } from '../components/MedicineImage';
 import { 
   ShieldCheck, 
   Clock, 
@@ -35,18 +36,20 @@ import {
   Phone,
   MapPin,
   UserCheck,
-  Calendar
+  Calendar,
+  RotateCcw
 } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
   const { user, isAdmin, logout } = useAuth();
   const navigate = useNavigate();
 
-  const [activeSection, setActiveSection] = useState<'verification' | 'catalog' | 'users' | 'audit' | 'reports'>('verification');
+  const [activeSection, setActiveSection] = useState<'verification' | 'catalog' | 'users' | 'returns' | 'audit' | 'reports'>('verification');
   const [pharmacyTab, setPharmacyTab] = useState<VerificationStatus>('PENDING_VERIFICATION');
 
   const [pharmacies, setPharmacies] = useState<Pharmacy[]>([]);
   const [medicines, setMedicines] = useState<Medicine[]>([]);
+  const [medicineReturns, setMedicineReturns] = useState<MedicineReturn[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [customers, setCustomers] = useState<Profile[]>([]);
   const [customerSearch, setCustomerSearch] = useState<string>('');
@@ -67,6 +70,10 @@ export const AdminDashboardPage: React.FC = () => {
     collectedReservations: 0,
     expiredReservations: 0,
     cancelledReservations: 0,
+    totalReturns: 0,
+    pendingReturns: 0,
+    approvedReturns: 0,
+    rejectedReturns: 0,
   });
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -183,8 +190,13 @@ export const AdminDashboardPage: React.FC = () => {
         collectedReservations: data.collectedReservations || 0,
         expiredReservations: data.expiredReservations || 0,
         cancelledReservations: data.cancelledReservations || 0,
+        totalReturns: data.totalReturns || 0,
+        pendingReturns: data.pendingReturns || 0,
+        approvedReturns: data.approvedReturns || 0,
+        rejectedReturns: data.rejectedReturns || 0,
       });
       setPharmacies(data.pharmacies);
+      setMedicineReturns(data.medicineReturns || []);
       // Always show all 492 predefined medicines in admin catalog — merge if DB has fewer
       const dbMeds = data.medicines || [];
       if (dbMeds.length >= PREDEFINED_MEDICINES.length) {
@@ -222,11 +234,13 @@ export const AdminDashboardPage: React.FC = () => {
     window.addEventListener('medistock_alert_updated', handleRealtimeSync);
     window.addEventListener('medistock_stock_updated', handleRealtimeSync);
     window.addEventListener('medistock_users_updated', handleRealtimeSync);
+    window.addEventListener('medistock_return_updated', handleRealtimeSync);
 
     return () => {
       window.removeEventListener('medistock_alert_updated', handleRealtimeSync);
       window.removeEventListener('medistock_stock_updated', handleRealtimeSync);
       window.removeEventListener('medistock_users_updated', handleRealtimeSync);
+      window.removeEventListener('medistock_return_updated', handleRealtimeSync);
     };
   }, [isAdmin]);
 
@@ -562,6 +576,25 @@ export const AdminDashboardPage: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveSection('returns')}
+            className={`w-full flex items-center justify-between px-4 py-3 rounded-xl transition-all text-left ${
+              activeSection === 'returns'
+                ? 'bg-emerald-700 text-white font-bold shadow-sm'
+                : 'text-emerald-100/70 hover:bg-emerald-900/60 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <RotateCcw className="w-4 h-4 text-emerald-400" />
+              <span>Medicine Returns</span>
+            </div>
+            {stats.totalReturns > 0 && (
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-800 text-emerald-200">
+                {stats.totalReturns}
+              </span>
+            )}
+          </button>
+
+          <button
             onClick={() => setActiveSection('audit')}
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all text-left ${
               activeSection === 'audit'
@@ -609,6 +642,8 @@ export const AdminDashboardPage: React.FC = () => {
                 ? 'Pharmacy verification' 
                 : activeSection === 'catalog'
                 ? 'Medicine Catalogue Management'
+                : activeSection === 'returns'
+                ? 'Medicine Returns & Inspection History'
                 : activeSection}
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -1289,6 +1324,118 @@ export const AdminDashboardPage: React.FC = () => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )}
+
+        {/* SECTION 3.5: MEDICINE RETURNS & INSPECTION HISTORY */}
+        {activeSection === 'returns' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <span className="text-xs font-bold text-slate-500 block">Total Return Requests</span>
+                <span className="text-2xl font-black text-slate-900">{stats.totalReturns}</span>
+              </div>
+              <div className="bg-white p-5 rounded-2xl border border-amber-200 shadow-sm">
+                <span className="text-xs font-bold text-amber-800 block">Pending Inspection</span>
+                <span className="text-2xl font-black text-amber-600">{stats.pendingReturns}</span>
+              </div>
+              <div className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-sm">
+                <span className="text-xs font-bold text-emerald-800 block">Approved (Sealed)</span>
+                <span className="text-2xl font-black text-emerald-700">{stats.approvedReturns}</span>
+              </div>
+              <div className="bg-white p-5 rounded-2xl border border-rose-200 shadow-sm">
+                <span className="text-xs font-bold text-rose-800 block">Rejected (Opened/Damaged)</span>
+                <span className="text-2xl font-black text-rose-600">{stats.rejectedReturns}</span>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden p-6">
+              <h3 className="text-base font-bold text-slate-900 mb-1">
+                Return Transaction History (8-Hour Post E-Pickup Policy)
+              </h3>
+              <p className="text-xs text-slate-500 mb-4">
+                Complete audit of customer return requests, pharmacy unopened-strip verification, and stock restoration status.
+              </p>
+
+              {medicineReturns.length === 0 ? (
+                <div className="p-12 text-center text-slate-400 text-xs bg-slate-50 rounded-xl border border-slate-200">
+                  No medicine return transactions recorded yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-semibold uppercase border-b border-slate-200">
+                      <tr>
+                        <th className="px-4 py-3">Medicine</th>
+                        <th className="px-4 py-3">Customer</th>
+                        <th className="px-4 py-3">Pharmacy</th>
+                        <th className="px-4 py-3">Qty & Refund</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3">Inspection / Notes</th>
+                        <th className="px-4 py-3">Timestamps</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {medicineReturns.map((ret) => (
+                        <tr key={ret.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2.5">
+                              <MedicineImage
+                                medicineId={ret.medicine_id}
+                                medicineImageUrl={ret.medicine_image_url}
+                                medicineName={ret.medicine_name}
+                                genericName={ret.medicine?.generic_name}
+                                strengthForm={ret.medicine?.strength_form}
+                                category={ret.medicine?.category}
+                                className="w-9 h-9 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
+                              />
+                              <div>
+                                <div className="font-bold text-slate-900">{ret.medicine_name}</div>
+                                <div className="text-[10px] text-slate-500 font-mono">Res #{ret.reservation_id.slice(-6).toUpperCase()}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-slate-800">{ret.customer_name || ret.user?.full_name || 'Customer'}</div>
+                            {ret.customer_phone && <div className="text-[10px] text-slate-500">+91 {ret.customer_phone}</div>}
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-emerald-800">
+                            {ret.pharmacy_name || ret.pharmacy?.name || 'Pharmacy'}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-slate-900">{ret.quantity} units</div>
+                            <div className="text-[11px] font-bold text-emerald-700">₹{ret.total_refund_amount}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              ret.status === 'REQUESTED'
+                                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                : ret.status === 'APPROVED'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : 'bg-rose-100 text-rose-800 border-rose-300'
+                            }`}>
+                              {ret.status}
+                            </span>
+                            {ret.stock_restored && (
+                              <span className="block text-[10px] text-emerald-700 font-semibold mt-0.5">Stock Restored</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-[11px] text-slate-600 max-w-xs">
+                            {ret.inspection_notes || ret.rejection_reason || ret.reason || 'Awaiting pharmacy inspection'}
+                          </td>
+                          <td className="px-4 py-3 text-[10px] text-slate-500 whitespace-nowrap">
+                            <div>Req: {new Date(ret.requested_at || ret.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}</div>
+                            {ret.reviewed_at && (
+                              <div>Rev: {new Date(ret.reviewed_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}</div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         )}

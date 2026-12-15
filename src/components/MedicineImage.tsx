@@ -49,6 +49,8 @@ export const MedicineImage: React.FC<MedicineImageProps> = ({
     });
     if (src !== fallback) {
       setSrc(fallback);
+    } else if (src !== '/medicine-images/real/tablet-strip-10.jpg') {
+      setSrc('/medicine-images/real/tablet-strip-10.jpg');
     }
   };
 
