@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="360" height="360" role="img" aria-label="Glycopyrronium">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="180" height="180" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="178" height="178" rx="15" fill="none" stroke="#4338ca" stroke-opacity="0.22" stroke-width="2"/>
+  <rect x="12" y="10" width="156" height="18" rx="6" fill="#4338ca" fill-opacity="0.12"/>
+  <text x="90" y="22" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="800" fill="#4338ca">RESPIRATORY DISEASES</text>
+  
+      <rect x="76" y="24" width="28" height="34" rx="4" fill="#cbd5e1" stroke="#64748b" stroke-width="1.5"/>
+      <path d="M68 48 L112 48 L112 96 L128 96 L128 112 L72 112 Q68 112 68 104 Z" fill="#4338ca" stroke="#3730a3" stroke-width="2"/>
+      <rect x="75" y="62" width="30" height="22" rx="3" fill="#ffffff"/>
+      <text x="90" y="76" text-anchor="middle" font-size="7" font-weight="800" fill="#3730a3">MDI</text>
+    
+  <text x="90" y="131" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="900" fill="#0f172a">Glycopyrronium</text>
+  <text x="90" y="146" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="9" font-weight="700" fill="#4338ca">Glycopyrronium</text>
+  <rect x="20" y="154" width="140" height="17" rx="8" fill="#ffffff" stroke="#4338ca" stroke-opacity="0.28"/>
+  <text x="90" y="165.5" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#334155">25 mcg Inhaler</text>
+</svg>

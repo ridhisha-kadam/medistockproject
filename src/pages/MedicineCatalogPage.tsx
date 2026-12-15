@@ -5,6 +5,7 @@ import { Medicine, MedicineVariant, TherapeuticCategory, SearchResultItem, Reser
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { ReservationDetailsModal } from '../components/ReservationDetailsModal';
+import { MedicineImage } from '../components/MedicineImage';
 import { 
   Search, 
   ArrowLeft, 
@@ -465,13 +466,24 @@ export const MedicineCatalogPage: React.FC = () => {
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2 mb-2">
-                        <div>
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full inline-block mb-1.5">
-                            {med.category}
-                          </span>
-                          <h3 className="text-base font-black text-slate-900 group-hover:text-emerald-700 transition-colors">
-                            {med.display_name}
-                          </h3>
+                        <div className="flex items-start gap-3">
+                          <MedicineImage
+                            medicineId={med.id}
+                            medicineImageUrl={med.image_url}
+                            medicineName={med.display_name}
+                            genericName={med.generic_name}
+                            strengthForm={med.strength_form}
+                            category={med.category}
+                            className="w-12 h-12 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+                          />
+                          <div>
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full inline-block mb-1.5">
+                              {med.category}
+                            </span>
+                            <h3 className="text-base font-black text-slate-900 group-hover:text-emerald-700 transition-colors">
+                              {med.display_name}
+                            </h3>
+                          </div>
                         </div>
                         {med.is_prescription_required ? (
                           <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
@@ -688,13 +700,24 @@ export const MedicineCatalogPage: React.FC = () => {
             {/* Top Medicine Metadata Card */}
             <div className="bg-slate-50 rounded-2xl p-4 sm:p-5 border border-slate-200 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100/70 border border-emerald-300 px-2 py-0.5 rounded-full">
-                    {selectedMedicine.category}
-                  </span>
-                  <h2 className="text-xl font-black text-slate-900 mt-1">
-                    {selectedMedicine.generic_name}
-                  </h2>
+                <div className="flex items-center gap-3.5">
+                  <MedicineImage
+                    medicineId={selectedMedicine.id}
+                    medicineImageUrl={selectedMedicine.image_url}
+                    medicineName={selectedMedicine.display_name}
+                    genericName={selectedMedicine.generic_name}
+                    strengthForm={selectedMedicine.strength_form}
+                    category={selectedMedicine.category}
+                    className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+                  />
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100/70 border border-emerald-300 px-2 py-0.5 rounded-full">
+                      {selectedMedicine.category}
+                    </span>
+                    <h2 className="text-xl font-black text-slate-900 mt-1">
+                      {selectedMedicine.generic_name}
+                    </h2>
+                  </div>
                 </div>
                 {selectedMedicine.is_prescription_required ? (
                   <span className="px-3 py-1 rounded-xl text-xs font-black bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1.5 shadow-2xs">
