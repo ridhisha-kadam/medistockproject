@@ -290,12 +290,10 @@ export const Navbar: React.FC = () => {
                                     ? 'bg-blue-100 text-blue-800 border border-blue-200'
                                     : notif.type === 'PICKUP_REMINDER_30M'
                                     ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                                    : notif.type === 'STOCK_AUTO_RESTORED' || notif.type === 'RESERVATION_EXPIRED' || notif.type === 'RETURN_REJECTED'
+                                    : notif.type === 'STOCK_AUTO_RESTORED' || notif.type === 'RESERVATION_EXPIRED'
                                     ? 'bg-rose-100 text-rose-800 border border-rose-200'
-                                    : notif.type === 'NEW_RESERVATION' || notif.type === 'RETURN_REQUESTED'
+                                    : notif.type === 'NEW_RESERVATION'
                                     ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                                    : notif.type === 'RETURN_APPROVED'
-                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                                     : 'bg-slate-100 text-slate-700'
                                 }`}>
                                   {notif.type === 'RESERVATION_CONFIRMED'
@@ -308,12 +306,6 @@ export const Navbar: React.FC = () => {
                                     ? '❌ Expired'
                                     : notif.type === 'NEW_RESERVATION'
                                     ? '🔔 New Reservation'
-                                    : notif.type === 'RETURN_REQUESTED'
-                                    ? '↩ Return Requested'
-                                    : notif.type === 'RETURN_APPROVED'
-                                    ? '✅ Return Approved'
-                                    : notif.type === 'RETURN_REJECTED'
-                                    ? '❌ Return Rejected'
                                     : 'Notice'}
                                 </span>
                                 <span className="text-[10px] text-slate-400 whitespace-nowrap">

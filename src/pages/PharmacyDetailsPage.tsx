@@ -25,7 +25,6 @@ import { MapWidget } from '../components/MapWidget';
 import { Modal } from '../components/Modal';
 import { CallPharmacyModal } from '../components/CallPharmacyModal';
 import { EditPharmacyModal } from '../components/EditPharmacyModal';
-import { MedicineImage } from '../components/MedicineImage';
 import { useAuth } from '../context/AuthContext';
 import { Edit3, Navigation } from 'lucide-react';
 import { getDeviceCoordinates } from '../services/native';
@@ -441,25 +440,11 @@ export const PharmacyDetailsPage: React.FC = () => {
                 {inventory.map((item) => (
                   <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
                     <td className="px-6 py-4">
-                      <div className="flex items-center gap-3">
-                        <MedicineImage
-                          medicineId={item.medicine_id}
-                          inventoryImageUrl={item.image_url}
-                          medicineImageUrl={item.medicine?.image_url}
-                          medicineName={item.medicine?.display_name}
-                          genericName={item.medicine?.generic_name}
-                          strengthForm={item.medicine?.strength_form}
-                          category={item.medicine?.category}
-                          className="w-11 h-11 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
-                        />
-                        <div>
-                          <div className="font-bold text-slate-900">
-                            {item.medicine?.display_name || 'Medicine'}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            {item.medicine?.category} • {item.medicine?.strength_form}
-                          </div>
-                        </div>
+                      <div className="font-bold text-slate-900">
+                        {item.medicine?.display_name || 'Medicine'}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {item.medicine?.category} • {item.medicine?.strength_form}
                       </div>
                     </td>
                     <td className="px-6 py-4">

@@ -104,7 +104,6 @@ CREATE TABLE IF NOT EXISTS public.medicines (
   combination_ingredients TEXT,
   reference_source TEXT,
   is_prescription_required BOOLEAN DEFAULT true,
-  image_url TEXT,
   catalogue_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (catalogue_status IN ('ACTIVE', 'INACTIVE')),
   variants JSONB,
   created_by UUID REFERENCES public.profiles(id),
@@ -129,7 +128,6 @@ CREATE TABLE IF NOT EXISTS public.inventory (
 );
 
 ALTER TABLE public.inventory ADD COLUMN IF NOT EXISTS batch_number TEXT;
-ALTER TABLE public.inventory ADD COLUMN IF NOT EXISTS image_url TEXT;
 
 -- 7. RESERVATIONS TABLE
 CREATE TABLE IF NOT EXISTS public.reservations (
@@ -143,7 +141,6 @@ CREATE TABLE IF NOT EXISTS public.reservations (
   status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'ACCEPTED', 'READY_FOR_COLLECTION', 'COMPLETED', 'EXPIRED', 'REJECTED', 'CANCELLED')),
   notes TEXT,
   expires_at TIMESTAMPTZ NOT NULL DEFAULT (timezone('utc'::text, now()) + interval '4 hours'),
-  collected_at TIMESTAMPTZ,
   stock_restored BOOLEAN NOT NULL DEFAULT false,
   reminder_30m_sent BOOLEAN NOT NULL DEFAULT false,
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),

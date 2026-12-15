@@ -11,8 +11,7 @@ import {
   Reservation, 
   Bill, 
   Alert, 
-  ReservationStatus,
-  MedicineReturn
+  ReservationStatus 
 } from '../types/database';
 import { THERAPEUTIC_CATEGORIES } from '../data/medicineCatalogData';
 import { StatusBadge } from '../components/StatusBadge';
@@ -20,8 +19,6 @@ import { InvoiceModal } from '../components/InvoiceModal';
 import { Modal } from '../components/Modal';
 import { EditPharmacyModal } from '../components/EditPharmacyModal';
 import { ReservationDetailsModal } from '../components/ReservationDetailsModal';
-import { MedicineImage } from '../components/MedicineImage';
-import { MedicineImageUpload } from '../components/MedicineImageUpload';
 import { 
   PlusCircle, 
   Edit3, 
@@ -46,33 +43,23 @@ import {
   Sparkles,
   Layers,
   ChevronRight,
-  ShieldCheck,
-  RotateCcw
+  ShieldCheck
 } from 'lucide-react';
 
 export const PharmacyDashboardPage: React.FC = () => {
   const { user, pharmacy, refreshUser } = useAuth();
   const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<'stock' | 'reservations' | 'returns' | 'billing' | 'profile' | 'alerts'>('stock');
+  const [activeTab, setActiveTab] = useState<'stock' | 'reservations' | 'billing' | 'profile' | 'alerts'>('stock');
   const [currentPharm, setCurrentPharm] = useState<Pharmacy | null>(pharmacy);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [medicinesCatalogue, setMedicinesCatalogue] = useState<Medicine[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
-  const [medicineReturns, setMedicineReturns] = useState<MedicineReturn[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isEditPharmModalOpen, setIsEditPharmModalOpen] = useState<boolean>(false);
   const [profileSuccessMsg, setProfileSuccessMsg] = useState<string | null>(null);
-
-  // Return Management State
-  const [returnSealedChecks, setReturnSealedChecks] = useState<Record<string, boolean>>({});
-  const [rejectingReturnId, setRejectingReturnId] = useState<string | null>(null);
-  const [returnRejectReason, setReturnRejectReason] = useState<string>('');
-  const [isReviewingReturnId, setIsReviewingReturnId] = useState<string | null>(null);
-  const [returnActionMsg, setReturnActionMsg] = useState<string | null>(null);
-  const [returnActionErr, setReturnActionErr] = useState<string | null>(null);
 
   // Dynamic Categories & Selection (Requirement 1.A & 1.B)
   const [categories, setCategories] = useState<TherapeuticCategory[]>([]);
@@ -87,7 +74,6 @@ export const PharmacyDashboardPage: React.FC = () => {
   const [stockQuantity, setStockQuantity] = useState<string>('');
   const [stockPrice, setStockPrice] = useState<string>('');
   const [expiryDate, setExpiryDate] = useState<string>('');
-  const [stockImageUrl, setStockImageUrl] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [isSavingStock, setIsSavingStock] = useState<boolean>(false);
@@ -97,7 +83,6 @@ export const PharmacyDashboardPage: React.FC = () => {
   const [newMedDisplayName, setNewMedDisplayName] = useState('');
   const [newMedCategory, setNewMedCategory] = useState('');
   const [newMedGenericName, setNewMedGenericName] = useState('');
-  const [newMedImageUrl, setNewMedImageUrl] = useState('');
   const [newMedComposition, setNewMedComposition] = useState('');
   const [newMedStrength, setNewMedStrength] = useState('');
   const [newMedDosageForm, setNewMedDosageForm] = useState('Tablet');
@@ -143,12 +128,10 @@ export const PharmacyDashboardPage: React.FC = () => {
 
     window.addEventListener('medistock_alert_updated', handleAlertUpdate);
     window.addEventListener('medistock_stock_updated', handleStockUpdate);
-    window.addEventListener('medistock_return_updated', handleAlertUpdate);
 
     return () => {
       window.removeEventListener('medistock_alert_updated', handleAlertUpdate);
       window.removeEventListener('medistock_stock_updated', handleStockUpdate);
-      window.removeEventListener('medistock_return_updated', handleAlertUpdate);
     };
   }, [user, currentPharm?.id]);
 
@@ -199,10 +182,6 @@ export const PharmacyDashboardPage: React.FC = () => {
         // Load alerts
         const alts = await api.getPharmacyAlerts(myPharm.id);
         setAlerts(alts);
-
-        // Load return requests
-        const rets = await api.getPharmacyReturns(myPharm.id);
-        setMedicineReturns(rets);
       }
     } catch (e) {
       console.error('Failed loading pharmacy data', e);
@@ -217,20 +196,18 @@ export const PharmacyDashboardPage: React.FC = () => {
   const refreshPharmacyDataSilently = async () => {
     if (!currentPharm) return;
     try {
-      const [inv, pharmRes, pharmBills, alts, catalogue, rets] = await Promise.all([
+      const [inv, pharmRes, pharmBills, alts, catalogue] = await Promise.all([
         api.getInventory({ pharmacyId: currentPharm.id }),
         api.getPharmacyReservations(currentPharm.id),
         api.getPharmacyBills(currentPharm.id),
         api.getPharmacyAlerts(currentPharm.id),
         api.getMedicines(),
-        api.getPharmacyReturns(currentPharm.id),
       ]);
       setInventory(inv);
       setReservations(pharmRes);
       setBills(pharmBills);
       setAlerts(alts);
       setMedicinesCatalogue(catalogue);
-      setMedicineReturns(rets);
     } catch (e) {
       console.warn('Silent pharmacy refresh warning:', e);
     }
@@ -346,8 +323,7 @@ export const PharmacyDashboardPage: React.FC = () => {
           price: price,
           expiry_date: expiryDate,
           batch_number: batchNumber.trim() || undefined,
-          image_url: stockImageUrl.trim() || null,
-        }, currentPharm.id);
+        });
         setFormSuccess('Medicine inventory updated successfully!');
       } else {
         await api.addInventoryItem({
@@ -357,7 +333,6 @@ export const PharmacyDashboardPage: React.FC = () => {
           price: price,
           expiryDate: expiryDate,
           batchNumber: batchNumber.trim() || undefined,
-          imageUrl: stockImageUrl.trim() || null,
           updatedBy: user?.id,
         });
         const medName = activeMedicine?.display_name || 'Medicine';
@@ -372,7 +347,6 @@ export const PharmacyDashboardPage: React.FC = () => {
       setStockPrice('');
       setBatchNumber('');
       setExpiryDate('');
-      setStockImageUrl('');
       setIsEditingListing(null);
 
       // Refresh inventory
@@ -395,7 +369,6 @@ export const PharmacyDashboardPage: React.FC = () => {
     setStockPrice(item.price.toString());
     setBatchNumber(item.batch_number || '');
     setExpiryDate(item.expiry_date);
-    setStockImageUrl(item.image_url || '');
     setFormError(null);
     setFormSuccess(null);
     window.scrollTo({ top: 400, behavior: 'smooth' });
@@ -485,7 +458,6 @@ export const PharmacyDashboardPage: React.FC = () => {
         activeIngredient: newMedGenericName.trim(),
         manufacturer: newMedManufacturer.trim() || undefined,
         referenceSource: 'Registered Pharmacy Submission',
-        imageUrl: newMedImageUrl.trim() || undefined,
         createdBy: user?.id,
       });
 
@@ -497,7 +469,6 @@ export const PharmacyDashboardPage: React.FC = () => {
         price: price,
         expiryDate: newMedExpiryDate,
         batchNumber: newMedBatchNumber.trim() || undefined,
-        imageUrl: newMedImageUrl.trim() || null,
         updatedBy: user?.id,
       });
 
@@ -521,7 +492,6 @@ export const PharmacyDashboardPage: React.FC = () => {
       setNewMedPrice('');
       setNewMedBatchNumber('');
       setNewMedExpiryDate('');
-      setNewMedImageUrl('');
       setDuplicateMedicineFound(null);
 
       setFormSuccess(`New medicine "${createdMed.display_name}" created in catalog and added to your pharmacy stock!`);
@@ -556,50 +526,7 @@ export const PharmacyDashboardPage: React.FC = () => {
     }
   };
 
-  const handleReviewReturn = async (returnId: string, decision: 'APPROVED' | 'REJECTED') => {
-    if (!currentPharm || !user) return;
-    setReturnActionMsg(null);
-    setReturnActionErr(null);
-
-    const sealedChecked = Boolean(returnSealedChecks[returnId]);
-    if (decision === 'APPROVED' && !sealedChecked) {
-      setReturnActionErr('Please check the physical inspection box confirming all strips are completely unopened, unused, and sealed before approving.');
-      return;
-    }
-    if (decision === 'REJECTED' && !returnRejectReason.trim()) {
-      setReturnActionErr('Please enter or select a reason for rejecting this return (e.g., opened strip or damaged seal).');
-      return;
-    }
-
-    setIsReviewingReturnId(returnId);
-    try {
-      await api.reviewMedicineReturn({
-        returnId,
-        pharmacyId: currentPharm.id,
-        actorUserId: user.id,
-        decision,
-        unopenedSealedVerified: decision === 'APPROVED' ? sealedChecked : false,
-        notes: decision === 'REJECTED'
-          ? returnRejectReason.trim()
-          : 'Physical inspection verified: all strips completely unopened, unused, and sealed.',
-      });
-      setReturnActionMsg(
-        decision === 'APPROVED'
-          ? 'Return approved after sealed packaging inspection. Returned quantity added back to your sellable stock.'
-          : 'Return rejected. Sellable inventory was not modified and customer was notified.'
-      );
-      setRejectingReturnId(null);
-      setReturnRejectReason('');
-      await loadAllPharmacyData();
-    } catch (err: any) {
-      setReturnActionErr(err.message || 'Failed to review medicine return.');
-    } finally {
-      setIsReviewingReturnId(null);
-    }
-  };
-
   // Metrics
-  const pendingReturnCount = medicineReturns.filter(r => r.status === 'REQUESTED').length;
   const inStockCount = inventory.filter(i => i.quantity >= 10).length;
   const lowStockCount = inventory.filter(i => i.quantity > 0 && i.quantity < 10).length;
   const outOfStockCount = inventory.filter(i => i.quantity === 0).length;
@@ -701,18 +628,6 @@ export const PharmacyDashboardPage: React.FC = () => {
         </button>
 
         <button
-          onClick={() => setActiveTab('returns')}
-          className={`pb-3 px-3 transition-colors border-b-2 flex items-center gap-1.5 whitespace-nowrap ${
-            activeTab === 'returns'
-              ? 'border-emerald-600 text-emerald-800'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <RotateCcw className="w-4 h-4" />
-          Returns ({pendingReturnCount > 0 ? `${pendingReturnCount} pending` : medicineReturns.length})
-        </button>
-
-        <button
           onClick={() => setActiveTab('alerts')}
           className={`pb-3 px-3 transition-colors border-b-2 flex items-center gap-1.5 whitespace-nowrap ${
             activeTab === 'alerts'
@@ -772,19 +687,7 @@ export const PharmacyDashboardPage: React.FC = () => {
                     {inventory.map((item) => (
                       <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
                         <td className="px-6 py-4 font-bold text-slate-900">
-                          <div className="flex items-center gap-3">
-                            <MedicineImage
-                              medicineId={item.medicine_id}
-                              inventoryImageUrl={item.image_url}
-                              medicineImageUrl={item.medicine?.image_url}
-                              medicineName={item.medicine?.display_name}
-                              genericName={item.medicine?.generic_name}
-                              strengthForm={item.medicine?.strength_form}
-                              category={item.medicine?.category}
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
-                            />
-                            <span>{item.medicine?.display_name || 'Medicine'}</span>
-                          </div>
+                          {item.medicine?.display_name || 'Medicine'}
                         </td>
                         <td className="px-6 py-4 text-xs text-slate-500">
                           <div>{item.medicine?.generic_name} ({item.medicine?.strength_form})</div>
@@ -1127,20 +1030,6 @@ export const PharmacyDashboardPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Camera & Gallery Medicine Image Upload Option (Optional) */}
-              {currentPharm && (
-                <MedicineImageUpload
-                  pharmacyId={currentPharm.id}
-                  medicineId={selectedMedId}
-                  medicineName={activeMedicine?.display_name}
-                  genericName={activeMedicine?.generic_name}
-                  strengthForm={activeMedicine?.strength_form}
-                  category={activeMedicine?.category}
-                  value={stockImageUrl}
-                  onChange={setStockImageUrl}
-                />
-              )}
-
               <div className="pt-2 flex items-center gap-3">
                 <button
                   type="submit"
@@ -1305,227 +1194,6 @@ export const PharmacyDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB CONTENT: RETURN MANAGEMENT (8-Hour Sealed Strip Inspection) */}
-      {activeTab === 'returns' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-100 mb-4 gap-2">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <RotateCcw className="w-4 h-4 text-emerald-700" />
-                  Medicine Return Management ({medicineReturns.length})
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Physically inspect returned medicine packaging. Only approve if ALL strips are completely unopened, unused, and sealed. Stock updates only after approval.
-                </p>
-              </div>
-              <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 self-start sm:self-auto">
-                {pendingReturnCount} Pending Inspection
-              </span>
-            </div>
-
-            {returnActionMsg && (
-              <div className="mb-4 p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-semibold flex items-center gap-2">
-                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>{returnActionMsg}</span>
-              </div>
-            )}
-            {returnActionErr && (
-              <div className="mb-4 p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>{returnActionErr}</span>
-              </div>
-            )}
-
-            {medicineReturns.length === 0 ? (
-              <div className="p-12 text-center text-slate-400 text-xs bg-slate-50 rounded-xl border border-slate-200">
-                No customer return requests yet.
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {medicineReturns.map((ret) => {
-                  const isPending = ret.status === 'REQUESTED';
-                  const isChecked = Boolean(returnSealedChecks[ret.id]);
-                  const isBusy = isReviewingReturnId === ret.id;
-                  const isRejectFormOpen = rejectingReturnId === ret.id;
-
-                  return (
-                    <div
-                      key={ret.id}
-                      className={`p-4 sm:p-5 rounded-2xl border transition-all space-y-3 ${
-                        isPending
-                          ? 'bg-amber-50/30 border-amber-200'
-                          : ret.status === 'APPROVED'
-                          ? 'bg-emerald-50/30 border-emerald-200'
-                          : 'bg-rose-50/30 border-rose-200'
-                      }`}
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                        <div className="flex items-start gap-3.5">
-                          <MedicineImage
-                            medicineId={ret.medicine_id}
-                            medicineImageUrl={ret.medicine_image_url}
-                            medicineName={ret.medicine_name}
-                            genericName={ret.medicine?.generic_name}
-                            strengthForm={ret.medicine?.strength_form}
-                            category={ret.medicine?.category}
-                            className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
-                          />
-                          <div className="space-y-1 text-xs">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-extrabold text-slate-900 text-sm">{ret.medicine_name}</span>
-                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                isPending
-                                  ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                  : ret.status === 'APPROVED'
-                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                  : 'bg-rose-100 text-rose-800 border-rose-300'
-                              }`}>
-                                {isPending ? 'Pending Inspection' : ret.status === 'APPROVED' ? 'Approved & Restocked' : 'Rejected'}
-                              </span>
-                            </div>
-                            <div className="text-slate-600">
-                              <strong>Customer:</strong> {ret.customer_name || ret.user?.full_name || 'Customer'}
-                              {(ret.customer_phone || ret.user?.mobile_number) ? ` (+91 ${ret.customer_phone || ret.user?.mobile_number})` : ''}
-                              {' • '}
-                              <strong>Res Ref:</strong> #{ret.reservation_id.slice(-6).toUpperCase()}
-                            </div>
-                            <div className="text-slate-700 font-semibold">
-                              Qty Returning: <span className="text-slate-900">{ret.quantity} strips/units (Full Order)</span>
-                              {' • '}
-                              Refund Value: <span className="text-emerald-800 font-bold">₹{ret.total_refund_amount}</span>
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              Picked up: {new Date(ret.pickup_timestamp).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
-                              {' • '}
-                              Requested: {new Date(ret.requested_at || ret.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
-                            </div>
-                            {ret.reason && (
-                              <div className="text-[11px] text-slate-700 bg-white/80 px-2.5 py-1.5 rounded-lg border border-slate-200 mt-1">
-                                <strong>Customer Note:</strong> {ret.reason}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {isPending ? (
-                        <div className="pt-3 border-t border-amber-200/70 space-y-3">
-                          <label className="flex items-start gap-2.5 cursor-pointer bg-white p-3 rounded-xl border border-amber-200 text-xs text-slate-800 font-semibold">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={(e) => setReturnSealedChecks(prev => ({ ...prev, [ret.id]: e.target.checked }))}
-                              className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 shrink-0"
-                            />
-                            <span>
-                              Physical Inspection Confirmed: I verified all {ret.quantity} strips are completely unopened, unused, undamaged, and factory sealed (no partial/opened strips).
-                            </span>
-                          </label>
-
-                          {isRejectFormOpen && (
-                            <div className="p-3 bg-white rounded-xl border border-rose-200 space-y-2">
-                              <label className="block text-xs font-bold text-rose-800">
-                                Reason for Rejecting Return (Required) *
-                              </label>
-                              <div className="flex flex-wrap gap-1.5 mb-1">
-                                {[
-                                  'Opened strip / broken foil seal detected',
-                                  'Partial return not accepted',
-                                  'Damaged / tampered packaging',
-                                ].map((preset) => (
-                                  <button
-                                    key={preset}
-                                    type="button"
-                                    onClick={() => setReturnRejectReason(preset)}
-                                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-[11px] font-semibold"
-                                  >
-                                    {preset}
-                                  </button>
-                                ))}
-                              </div>
-                              <input
-                                type="text"
-                                value={returnRejectReason}
-                                onChange={(e) => setReturnRejectReason(e.target.value)}
-                                placeholder="Enter inspection rejection reason..."
-                                className="w-full px-3 py-2 bg-slate-50 border border-rose-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-rose-500"
-                              />
-                            </div>
-                          )}
-
-                          <div className="flex flex-wrap items-center justify-end gap-2">
-                            {isRejectFormOpen ? (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    setRejectingReturnId(null);
-                                    setReturnRejectReason('');
-                                  }}
-                                  className="px-3.5 py-2 border border-slate-300 text-slate-700 rounded-xl text-xs font-semibold hover:bg-white"
-                                >
-                                  Cancel
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => handleReviewReturn(ret.id, 'REJECTED')}
-                                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold disabled:opacity-50"
-                                >
-                                  {isBusy ? 'Rejecting...' : 'Confirm Reject Return'}
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    setRejectingReturnId(ret.id);
-                                    setReturnRejectReason('');
-                                    setReturnActionErr(null);
-                                  }}
-                                  className="px-4 py-2 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-xl text-xs font-bold transition-colors"
-                                >
-                                  Reject Opened / Damaged
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy || !isChecked}
-                                  onClick={() => handleReviewReturn(ret.id, 'APPROVED')}
-                                  title={!isChecked ? 'Check the unopened & sealed physical inspection box first' : 'Approve return and restore inventory'}
-                                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5"
-                                >
-                                  <Check className="w-3.5 h-3.5" />
-                                  {isBusy ? 'Approving...' : 'Approve Sealed Return'}
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="pt-2 border-t border-slate-200/70 text-[11px] text-slate-600 flex flex-wrap justify-between gap-2">
-                          <span>
-                            <strong>Inspection Result:</strong> {ret.inspection_notes || ret.rejection_reason || 'Reviewed'}
-                          </span>
-                          {ret.reviewed_at && (
-                            <span className="text-slate-400">
-                              Reviewed: {new Date(ret.reviewed_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* TAB CONTENT: BILLING */}
       {activeTab === 'billing' && (
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
@@ -1598,7 +1266,6 @@ export const PharmacyDashboardPage: React.FC = () => {
                 const isAutoRestored = a.type === 'STOCK_AUTO_RESTORED';
                 const isReminder = a.type === 'PICKUP_REMINDER_30M';
                 const isNewRes = a.type === 'NEW_RESERVATION';
-                const isReturnReq = a.type === 'RETURN_REQUESTED';
 
                 return (
                   <div
@@ -1610,8 +1277,6 @@ export const PharmacyDashboardPage: React.FC = () => {
                         ? 'bg-amber-50 border-amber-300'
                         : isNewRes
                         ? 'bg-blue-50 border-blue-200'
-                        : isReturnReq
-                        ? 'bg-purple-50 border-purple-200'
                         : 'bg-slate-50 border-slate-200'
                     }`}
                   >
@@ -1628,10 +1293,6 @@ export const PharmacyDashboardPage: React.FC = () => {
                         <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-800 flex items-center justify-center shrink-0 font-bold">
                           🔔
                         </div>
-                      ) : isReturnReq ? (
-                        <div className="w-7 h-7 rounded-lg bg-purple-100 text-purple-800 flex items-center justify-center shrink-0 font-bold">
-                          <RotateCcw className="w-4 h-4" />
-                        </div>
                       ) : (
                         <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
                       )}
@@ -1645,11 +1306,9 @@ export const PharmacyDashboardPage: React.FC = () => {
                               ? 'bg-amber-200 text-amber-900'
                               : isNewRes
                               ? 'bg-blue-200 text-blue-900'
-                              : isReturnReq
-                              ? 'bg-purple-200 text-purple-900'
                               : 'bg-slate-200 text-slate-800'
                           }`}>
-                            {isAutoRestored ? 'Stock Auto-Restored' : isReminder ? '30-Min Pre-Expiry Alert' : isNewRes ? 'New Reservation' : isReturnReq ? 'Return Requested' : 'System Alert'}
+                            {isAutoRestored ? 'Stock Auto-Restored' : isReminder ? '30-Min Pre-Expiry Alert' : isNewRes ? 'New Reservation' : 'System Alert'}
                           </span>
                         </div>
                         <span className={`font-medium ${
@@ -1991,21 +1650,6 @@ export const PharmacyDashboardPage: React.FC = () => {
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-600 focus:outline-none"
               />
             </div>
-
-            {currentPharm && (
-              <div className="sm:col-span-2">
-                <MedicineImageUpload
-                  pharmacyId={currentPharm.id}
-                  medicineName={newMedDisplayName}
-                  genericName={newMedGenericName}
-                  strengthForm={newMedStrength ? `${newMedStrength} ${newMedDosageForm}` : ''}
-                  category={newMedCategory}
-                  value={newMedImageUrl}
-                  onChange={setNewMedImageUrl}
-                  compact
-                />
-              </div>
-            )}
           </div>
 
           <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">

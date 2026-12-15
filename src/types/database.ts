@@ -101,7 +101,6 @@ export interface InventoryItem {
   price: number;
   expiry_date: string;
   batch_number?: string | null;
-  image_url?: string | null;
   status: StockStatus;
   last_updated: string;
   updated_by?: string | null;
@@ -196,11 +195,7 @@ export interface SearchResultItem {
   category: string;
   strength_form: string;
   composition?: string;
-  description?: string | null;
-  image_url?: string | null;
-  medicine_image_url?: string | null;
   batch_number?: string | null;
-  expiry_date?: string | null;
   pharmacy_id: string;
   pharmacy_name: string;
   pharmacy_address: string;
@@ -216,42 +211,4 @@ export interface SearchResultItem {
   status: StockStatus;
   last_updated: string;
   distance_km?: number | null;
-}
-
-export type ReturnStatus = 'REQUESTED' | 'APPROVED' | 'REJECTED';
-
-export interface MedicineReturn {
-  id: string;
-  reservation_id: string;
-  user_id: string;
-  pharmacy_id: string;
-  medicine_id: string;
-  inventory_id?: string | null;
-  quantity: number;
-  unit_price: number;
-  total_refund_amount: number;
-  medicine_name: string;
-  medicine_image_url?: string | null;
-  pharmacy_name?: string | null;
-  customer_name?: string | null;
-  customer_phone?: string | null;
-  status: ReturnStatus;
-  policy_accepted: boolean;
-  unopened_sealed_verified: boolean;
-  reason?: string | null;
-  inspection_notes?: string | null;
-  rejection_reason?: string | null;
-  pickup_timestamp: string;
-  return_deadline: string;
-  stock_restored: boolean;
-  reviewed_by?: string | null;
-  reviewed_at?: string | null;
-  requested_at: string;
-  created_at: string;
-  updated_at: string;
-  // Optional hydrated fields
-  reservation?: Reservation;
-  pharmacy?: Pharmacy;
-  medicine?: Medicine;
-  user?: Profile;
 }
